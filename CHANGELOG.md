@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.5.0](https://github.com/minamorl/berylx-ts/compare/v0.4.0...v0.5.0) (2026-12-03)
+
+
+### ⚠ BREAKING CHANGES
+
+* Focus.put with a new key widens the state type; then passes the previous output type as the next input type.
+* Task<S> becomes Task<S, R> with no default; perform(tag, payload) is removed. Effects are typed values.
+
+### Features
+
+* per-node worker limits for parallel branches ([#14](https://github.com/minamorl/berylx-ts/issues/14)) ([afbd10e](https://github.com/minamorl/berylx-ts/commit/afbd10e1691d205e183269d795fed00c275ac306))
+* type Task by input and output state, and make effects typed values ([#17](https://github.com/minamorl/berylx-ts/issues/17)) ([74b91d1](https://github.com/minamorl/berylx-ts/commit/74b91d19808158a10bf7a7eabb008ddf98fc1d9d))
+* widen state on put and thread outputs through then ([#18](https://github.com/minamorl/berylx-ts/issues/18)) ([1999303](https://github.com/minamorl/berylx-ts/commit/199930382ea56f266718e11b96daf760f0d83ee8))
+
 ## [0.4.0](https://github.com/minamorl/berylx-ts/compare/v0.3.1...v0.4.0) (2026-10-08)
 
 
