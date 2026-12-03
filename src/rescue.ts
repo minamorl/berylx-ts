@@ -2,37 +2,46 @@ import { ResultOps, Ok, Err, type Result } from './result.js';
 import { Focus } from './focus.js';
 import type { BerylxError } from './error.js';
 import type { BerylxNode, NamedNode } from './node.js';
+import type { TaskReturn } from './task.js';
 import { Sequence } from './sequence.js';
 import { Parallel } from './parallel.js';
 import { EffectTree } from './effect-tree/index.js';
 import { Perform } from './perform.js';
 import { ControlSignal } from './control-signal.js';
 
-/** Declare a third parameter to receive Perform for the current handler map. */
-export type RescueHandlerBlock<S = any> = (
+/**
+ * Declare a third parameter to receive Perform for the current handler map.
+ * The callback returns a focus or a result over the recovered state H, like a
+ * task callback. Its focus is typed with the boundary's input state S, but at
+ * runtime it is the partial state of the Err, the state reached when the failure
+ * happened. In a chain whose stages change the state type, that may be an
+ * earlier or a later stage's state; read keys that every stage has, or check
+ * with present() / maybe().
+ */
+export type RescueHandlerBlock<S = any, H = S> = (
   error: unknown,
   focus: Focus<S, []>,
   performer: Perform,
-) => Focus<S, any> | Result<S> | unknown;
+) => TaskReturn<H>;
 
 /** Recover from a failure using a named callback. */
-export class RescueBlock<S = any> implements NamedNode {
+export class RescueBlock<S = any, H = S> implements NamedNode {
   readonly name: string;
-  private readonly block: RescueHandlerBlock<S>;
+  private readonly block: RescueHandlerBlock<S, H>;
 
-  constructor(name: string, block: RescueHandlerBlock<S>) {
+  constructor(name: string, block: RescueHandlerBlock<S, H>) {
     this.name = String(name);
     this.block = block;
   }
 
   /** Recover using the underlying cause, or the structured error if no cause exists. */
-  call(focus: Focus<S, []>, errorResult: Err<S>, performer?: Perform): Result<S> {
+  call(focus: Focus<S, []>, errorResult: Err<S>, performer?: Perform): Result<H> {
     try {
       const errArg = errorResult.error.cause ?? errorResult.error;
       const output = this.effectful()
         ? this.block(errArg, focus, performer as Perform)
         : (this.block as (error: unknown, focus: Focus) => unknown)(errArg, focus);
-      const result = ResultOps.normalize(output);
+      const result = ResultOps.normalize<H>(output);
       return result instanceof Err ? this.withRescueContext(result) : result;
     } catch (e) {
       if (e instanceof ControlSignal) {
@@ -43,7 +52,7 @@ export class RescueBlock<S = any> implements NamedNode {
         cause: e,
         failedNode: this.name,
         trace: [this.name],
-      });
+      }) as Result<H>;
     }
   }
 
@@ -56,70 +65,77 @@ export class RescueBlock<S = any> implements NamedNode {
     return this.block.length >= 3;
   }
 
-  private withRescueContext(result: Err<S>): Err<S> {
+  private withRescueContext(result: Err<H>): Err<H> {
     const error = result.error.failedNode ? result.error : result.error.prependTrace(this.name);
     return new Err(result.focus, error);
   }
 }
 
-export type RescueHandler<S = any> = RescueBlock<S> | BerylxNode<S>;
+/** A recovery handler typed to read S (see RescueHandlerBlock) and yield H. */
+export type RescueHandler<S = any, H = S> = RescueBlock<S, H> | BerylxNode<S, H>;
 
 export interface CatchOptions {
   fatal?: boolean;
 }
 
-/** A recovery boundary within a Sequence. Fatal errors are excluded by default. */
-export class Catch<S = any> implements BerylxNode<S> {
+/**
+ * A recovery boundary within a Sequence. Fatal errors are excluded by default.
+ * An Ok from the preceding steps passes through unchanged (S); a caught Err is
+ * replaced by the handler's result (H). So Catch<S, H> reads S and yields S | H.
+ * The handler receives the Err's partial state, which is typed as S but may come
+ * from any earlier stage (see RescueHandlerBlock).
+ */
+export class Catch<S = any, H = S> implements BerylxNode<S, S | H> {
   readonly name: string;
-  readonly handler: RescueHandler<S>;
+  readonly handler: RescueHandler<S, H>;
   private readonly catchesTerminal: boolean;
 
   constructor(
     name: string = 'catch',
-    handler: RescueHandler<S> | null = null,
+    handler: RescueHandler<S, H> | null = null,
     options: CatchOptions = {},
-    block?: RescueHandlerBlock<S>,
+    block?: RescueHandlerBlock<S, H>,
   ) {
     this.name = String(name);
-    this.handler = block ? new RescueBlock<S>(this.name, block) : (handler as RescueHandler<S>);
+    this.handler = block ? new RescueBlock<S, H>(this.name, block) : (handler as RescueHandler<S, H>);
     this.catchesTerminal = options.fatal ?? false;
     if (!this.handler) {
       throw new Error('Catch requires a task or block');
     }
   }
 
-  static of<S = any>(
+  static of<S = any, H = S>(
     name: string = 'catch',
-    handler: RescueHandler<S> | null = null,
+    handler: RescueHandler<S, H> | null = null,
     options: CatchOptions = {},
-    block?: RescueHandlerBlock<S>,
-  ): Catch<S> {
-    return new Catch<S>(name, handler, options, block);
+    block?: RescueHandlerBlock<S, H>,
+  ): Catch<S, H> {
+    return new Catch<S, H>(name, handler, options, block);
   }
 
   /** Whether this boundary is configured to recover from the given error. */
-  catches(errorResult: Err<S>): boolean {
+  catches(errorResult: Err<unknown>): boolean {
     return !this.terminal(errorResult.error) || this.catchesTerminal;
   }
 
-  call(focus: unknown): Result<S> {
+  call(focus: unknown): Result<S | H> {
     return EffectTree.run(this, focus);
   }
 
-  then(other: BerylxNode<S>): BerylxNode<S> {
-    return new Sequence<S>([this, other]);
+  then<T>(other: BerylxNode<S | H, T>): Sequence<S, T> {
+    return new Sequence<S, T>([this, other]);
   }
 
-  par(other: BerylxNode<S>): BerylxNode<S> {
-    return new Parallel<S>([this, other]);
+  par<T>(other: BerylxNode<S, T>): Parallel<S, (S | H) & T, 'merge', S | H | T> {
+    return new Parallel<S, (S | H) & T, 'merge', S | H | T>([this, other]);
   }
 
-  rescueWith(
-    handler: BerylxNode<S> | null,
+  rescueWith<G = S | H>(
+    handler: BerylxNode<S, G> | null,
     name?: string | null,
-    block?: RescueHandlerBlock<S>,
-  ): BerylxNode<S> {
-    return Sequence.buildRescue<S>(this, handler, name, block);
+    block?: RescueHandlerBlock<S, G>,
+  ): Rescue<S, S | H | G> {
+    return Sequence.buildRescue<S, S | H, G>(this, handler, name, block);
   }
 
   nodes(): NamedNode[] {
@@ -132,34 +148,37 @@ export class Catch<S = any> implements BerylxNode<S> {
   }
 }
 
-/** Replace a failed body result with the recovery handler's result. */
-export class Rescue<S = any> implements BerylxNode<S> {
-  readonly body: BerylxNode<S>;
-  readonly handler: RescueHandler<S>;
+/**
+ * Replace a failed body result with the recovery handler's result. R is the
+ * union of the body's output and the handler's output.
+ */
+export class Rescue<S = any, R = S> implements BerylxNode<S, R> {
+  readonly body: BerylxNode<S, any>;
+  readonly handler: RescueHandler<S, any>;
 
-  constructor(body: BerylxNode<S>, handler: RescueHandler<S>) {
+  constructor(body: BerylxNode<S, any>, handler: RescueHandler<S, any>) {
     this.body = body;
     this.handler = handler;
   }
 
-  call(focus: unknown): Result<S> {
+  call(focus: unknown): Result<R> {
     return EffectTree.run(this, focus);
   }
 
-  then(other: BerylxNode<S>): BerylxNode<S> {
-    return new Sequence<S>([this, other]);
+  then<T>(other: BerylxNode<R, T>): Sequence<S, T> {
+    return new Sequence<S, T>([this, other]);
   }
 
-  par(other: BerylxNode<S>): BerylxNode<S> {
-    return new Parallel<S>([this, other]);
+  par<T>(other: BerylxNode<S, T>): Parallel<S, R & T, 'merge', R | T> {
+    return new Parallel<S, R & T, 'merge', R | T>([this, other]);
   }
 
-  rescueWith(
-    handler: BerylxNode<S> | null,
+  rescueWith<H = R>(
+    handler: BerylxNode<S, H> | null,
     name?: string | null,
-    block?: RescueHandlerBlock<S>,
-  ): BerylxNode<S> {
-    return Sequence.buildRescue<S>(this, handler, name, block);
+    block?: RescueHandlerBlock<S, H>,
+  ): Rescue<S, R | H> {
+    return Sequence.buildRescue<S, R, H>(this, handler, name, block);
   }
 
   nodes(): NamedNode[] {

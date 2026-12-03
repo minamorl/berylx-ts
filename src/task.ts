@@ -28,7 +28,7 @@ export type TaskOutput<T> = T extends Task<any, infer R> ? R : never;
  * (inferred from the callback's return). Ordinary exceptions become Err;
  * ControlSignal escapes.
  */
-export class Task<S, R> implements BerylxNode<S>, NamedNode {
+export class Task<S, R> implements BerylxNode<S, R>, NamedNode {
   readonly name: string;
   private readonly block: TaskBlock<S, R>;
 
@@ -44,10 +44,10 @@ export class Task<S, R> implements BerylxNode<S>, NamedNode {
     return new Task<S, R>(name, block);
   }
 
-  call(focus: unknown, performer?: Perform): Result<S> {
+  call(focus: unknown, performer?: Perform): Result<R> {
     const root = ResultOps.coerceFocus<S>(focus);
     try {
-      const result = ResultOps.normalize(this.invoke(root, performer));
+      const result = ResultOps.normalize<R>(this.invoke(root, performer));
       return result instanceof Err ? this.withTaskContext(result) : result;
     } catch (e) {
       if (e instanceof ControlSignal) {
@@ -58,24 +58,30 @@ export class Task<S, R> implements BerylxNode<S>, NamedNode {
         cause: e,
         failedNode: this.name,
         trace: [this.name],
-      });
+      }) as Result<R>;
     }
   }
 
-  then(other: BerylxNode<S>): BerylxNode<S> {
-    return new Sequence<S>([this, other]);
+  /** Run other on this task's output: Task<S, R> then BerylxNode<R, T> reads S and yields T. */
+  then<T>(other: BerylxNode<R, T>): Sequence<S, T> {
+    return new Sequence<S, T>([this, other]);
   }
 
-  par(other: BerylxNode<S>): Parallel<S> {
-    return new Parallel<S>([this, other]);
+  /** Run both from the same input; the strict merge keeps both outputs' updates. */
+  par<T>(other: BerylxNode<S, T>): Parallel<S, R & T, 'merge', R | T> {
+    return new Parallel<S, R & T, 'merge', R | T>([this, other]);
   }
 
-  pipe(other: BerylxNode<S>): BerylxNode<S> {
+  pipe<T>(other: BerylxNode<R, T>): Sequence<S, T> {
     return this.then(other);
   }
 
-  rescueWith(handler: BerylxNode<S> | null, name?: string | null, block?: RescueHandlerBlock): BerylxNode<S> {
-    return Sequence.buildRescue(this, handler, name, block);
+  rescueWith<H = R>(
+    handler: BerylxNode<S, H> | null,
+    name?: string | null,
+    block?: RescueHandlerBlock<S, H>,
+  ): BerylxNode<S, R | H> {
+    return Sequence.buildRescue<S, R, H>(this, handler, name, block);
   }
 
   compile(): Graph {
@@ -91,7 +97,7 @@ export class Task<S, R> implements BerylxNode<S>, NamedNode {
     return this.block.length >= 2;
   }
 
-  private withTaskContext(result: Err<S>): Err<S> {
+  private withTaskContext(result: Err<R>): Err<R> {
     const error = result.error.failedNode ? result.error : result.error.prependTrace(this.name);
     return new Err(result.focus, error);
   }

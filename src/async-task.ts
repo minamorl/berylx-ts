@@ -29,7 +29,7 @@ export type AsyncTaskInput<T> = T extends AsyncTask<infer S, any> ? S : never;
 export type AsyncTaskOutput<T> = T extends AsyncTask<any, infer R> ? R : never;
 
 /** An asynchronous state transition from input state S (the laid focus) to output state R (the awaited return). */
-export class AsyncTask<S, R> implements BerylxNode<S>, NamedNode {
+export class AsyncTask<S, R> implements BerylxNode<S, R>, NamedNode {
   readonly name: string;
   private readonly block: AsyncTaskBlock<S, R>;
 
@@ -46,10 +46,10 @@ export class AsyncTask<S, R> implements BerylxNode<S>, NamedNode {
   }
 
   /** Await the callback and normalize its output; ordinary exceptions become Err. */
-  async callAsync(focus: unknown, performer?: Perform): Promise<Result<S>> {
+  async callAsync(focus: unknown, performer?: Perform): Promise<Result<R>> {
     const root = ResultOps.coerceFocus<S>(focus);
     try {
-      const result = ResultOps.normalize(await this.invoke(root, performer));
+      const result = ResultOps.normalize<R>(await this.invoke(root, performer));
       return result instanceof Err ? this.withTaskContext(result) : result;
     } catch (e) {
       if (e instanceof ControlSignal) {
@@ -60,35 +60,37 @@ export class AsyncTask<S, R> implements BerylxNode<S>, NamedNode {
         cause: e,
         failedNode: this.name,
         trace: [this.name],
-      });
+      }) as Result<R>;
     }
   }
 
   /** Always throws. Use EffectTree.runAsync or callAsync to execute async tasks. */
-  call(_focus: unknown): Result<S> {
+  call(_focus: unknown): Result<R> {
     throw new Error(
       `AsyncTask "${this.name}" is asynchronous: run it with EffectTree.runAsync or callAsync, not the sync path`,
     );
   }
 
-  then(other: BerylxNode<S>): BerylxNode<S> {
-    return new Sequence<S>([this, other]);
+  /** Run other on this task's output: AsyncTask<S, R> then BerylxNode<R, T> reads S and yields T. */
+  then<T>(other: BerylxNode<R, T>): Sequence<S, T> {
+    return new Sequence<S, T>([this, other]);
   }
 
-  par(other: BerylxNode<S>): Parallel<S> {
-    return new Parallel<S>([this, other]);
+  /** Run both from the same input; the strict merge keeps both outputs' updates. */
+  par<T>(other: BerylxNode<S, T>): Parallel<S, R & T, 'merge', R | T> {
+    return new Parallel<S, R & T, 'merge', R | T>([this, other]);
   }
 
-  pipe(other: BerylxNode<S>): BerylxNode<S> {
+  pipe<T>(other: BerylxNode<R, T>): Sequence<S, T> {
     return this.then(other);
   }
 
-  rescueWith(
-    handler: BerylxNode<S> | null,
+  rescueWith<H = R>(
+    handler: BerylxNode<S, H> | null,
     name?: string | null,
-    block?: RescueHandlerBlock<S>,
-  ): BerylxNode<S> {
-    return Sequence.buildRescue<S>(this, handler, name, block);
+    block?: RescueHandlerBlock<S, H>,
+  ): BerylxNode<S, R | H> {
+    return Sequence.buildRescue<S, R, H>(this, handler, name, block);
   }
 
   compile(): Graph {
@@ -104,7 +106,7 @@ export class AsyncTask<S, R> implements BerylxNode<S>, NamedNode {
     return this.block.length >= 2;
   }
 
-  private withTaskContext(result: Err<S>): Err<S> {
+  private withTaskContext(result: Err<R>): Err<R> {
     const error = result.error.failedNode ? result.error : result.error.prependTrace(this.name);
     return new Err(result.focus, error);
   }

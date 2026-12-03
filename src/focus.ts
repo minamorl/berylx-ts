@@ -26,6 +26,42 @@ export type PathAt<S, P extends readonly PathKey[]> =
 export type KeysAt<S, P extends readonly PathKey[]> =
   PathAt<S, P> extends object ? keyof PathAt<S, P> & PathKey : never;
 
+/**
+ * Every key of every member of a union (keyof alone keeps only the shared keys).
+ * put uses it so that a key some members already have is not treated as new.
+ */
+export type AnyKeysAt<S, P extends readonly PathKey[]> =
+  PathAt<S, P> extends infer T ? (T extends unknown ? keyof T & PathKey : never) : never;
+
+/** Whether path step X names the key H (tuple keys are numeric strings). */
+type StepMatches<X, H> = X extends H ? true : H extends number ? (X extends `${H}` ? true : false) : false;
+
+/**
+ * State S with key K added under path P, holding a value of type V. At the root
+ * this is S & { [K]: V }; under a path, the object reached by P is widened the
+ * same way and the containers on the way are rebuilt around it. A tuple index
+ * widens that position only. An index into an array (not a tuple) adds the key
+ * to one element at runtime, so every element gets it as optional ({ [K]?: V }).
+ */
+export type ExtendAt<S, P extends readonly PathKey[], K extends PathKey, V, Optional = false> =
+  P extends readonly [infer H, ...infer R]
+    ? R extends readonly PathKey[]
+      ? S extends readonly unknown[]
+        ? number extends S['length']
+          ? H extends number
+            ? S extends unknown[]
+              ? ExtendAt<S[number], R, K, V, true>[]
+              : readonly ExtendAt<S[number], R, K, V, true>[]
+            : never
+          : { [X in keyof S]: StepMatches<X, H> extends true ? ExtendAt<S[X], R, K, V, Optional> : S[X] }
+        : H extends keyof S
+          ? { [X in keyof S]: X extends H ? ExtendAt<S[X], R, K, V, Optional> : S[X] }
+          : never
+      : never
+    : Optional extends true
+      ? S & { [X in K]?: V }
+      : S & { [X in K]: V };
+
 /** Support immutable updates on values that expose with(patch). */
 interface WithUpdatable {
   with(patch: Record<PathKey, unknown>): unknown;
@@ -150,9 +186,8 @@ function copyAndDeepFreeze(value: unknown): unknown {
  * Immutable state with a current path P into root state S. Supplying S checks
  * at keys and determines the type returned by get; S = any allows untyped use.
  *
- * One state type is fixed per workflow boundary (core.root.singleton). Updates
- * preserve S, so task composition does not need to reconcile changing root types
- * or recursively rebuild object types after each set.
+ * set and update keep S. put on a key S does not have yet widens S with that key,
+ * so a task's output state can carry fields its input did not declare.
  */
 export class Focus<S = any, P extends readonly PathKey[] = []> {
   readonly value: S;
@@ -242,9 +277,20 @@ export class Focus<S = any, P extends readonly PathKey[] = []> {
     return this.set(block(this.get()));
   }
 
-  /** Set a child value and return the updated focus at the root. */
-  put<K extends KeysAt<S, P>>(key: K, nextValue: PathAt<S, [...P, K]>): Focus<S, []> {
-    return this.at(key).set(nextValue);
+  /**
+   * Set a child value and return the updated focus at the root. An existing key
+   * accepts only its current value type and keeps S. A key the focused object
+   * does not have widens S with { [key]: value type } at the current path (see
+   * ExtendAt for array and tuple paths). On a union, a key that only some
+   * members have is rejected: it is neither shared nor new for every member.
+   */
+  put<K extends KeysAt<S, P>>(key: K, nextValue: PathAt<S, [...P, K]>): Focus<S, []>;
+  put<K extends PathKey, V>(
+    key: PathAt<S, P> extends object ? (K extends AnyKeysAt<S, P> ? never : K) : never,
+    nextValue: V,
+  ): Focus<ExtendAt<S, P, K, V>, []>;
+  put(key: PathKey, nextValue: unknown): Focus<any, []> {
+    return new Focus(assocIn(this.value, [...this.path, key], nextValue));
   }
 
   /** Create an Err that retains this focus as its partial state. */

@@ -158,10 +158,55 @@ type In = TaskInput<typeof summarize>; // Order
 type Out = TaskOutput<typeof summarize>; // Summary
 ```
 
-Composition with `then` and `par` runs on the input state `S`; it does not carry
-`R` forward. A workflow keeps one state type throughout composition. `set()` must
-accept the type at its path; it does not widen the state type. Include fields
-that later steps populate in your state interface.
+`put(key, value)` on a key the focused object does not have yet widens the state
+type: on a `Focus<Repo>`, `put("dirty", true)` returns
+`Focus<Repo & { dirty: boolean }>`. On an existing key it accepts only that key's
+type and keeps the state type, like `set()` and `update()`. A task that returns
+the widened focus has the widened state as its output `R`, so fields that later
+steps populate do not have to be declared up front.
+
+On a union state, a key that only some members have is a type error; narrow the
+state first. Under an array index, `put` adds the key to one element at runtime,
+so the type gives every element the key as optional (`{ b?: number }`). Under a
+tuple index, only that position is widened.
+
+`then` carries `R` forward: the next node's input is the previous node's output.
+`Task<S, R>` followed by a node from `R` to `T` is a node from `S` to `T`, and the
+result of running it is a `Result<T>`. The next node's input must match the
+previous output exactly; a node typed for a narrower state is not accepted.
+
+```ts
+interface Repo {
+  repo: string;
+}
+
+const markDirty = berylx<Repo>().task("markDirty", (focus) =>
+  focus.put("dirty", true),
+);
+type Dirty = TaskOutput<typeof markDirty>; // Repo & { dirty: boolean }
+
+const label = berylx<Dirty>().task("label", (focus) =>
+  Focus.of({ label: focus.at("dirty").get() ? "dirty" : "clean" }),
+);
+const workflow = markDirty.then(label); // reads Repo, yields { label: string }
+```
+
+The other combinators follow how the interpreter joins results:
+
+| Combinator                      | Input | Output        | Why                                                                                               |
+| ------------------------------- | ----- | ------------- | ------------------------------------------------------------------------------------------------- |
+| `a.par(b)`                      | `S`   | `A & B`       | Both branches read the same snapshot; the strict merge keeps both updates.                        |
+| `a.par(b).reduce(reducer<O>)`   | `S`   | `O`           | The fold passes the snapshot and each branch output, so both must fit `O`; later `par` keeps `O`. |
+| `When…then(a).or(Else.then(b))` | `S`   | `A \| B`      | The first matching arm runs; no match is an `Err`, which has no Ok output.                        |
+| `Catch` with handler output `H` | `S`   | `S \| H`      | An Ok passes through unchanged; a caught `Err` becomes the handler's state.                       |
+| `a.rescueWith(h)`               | `S`   | `A \| H`      | An Ok body passes through; an `Err` runs the handler.                                             |
+| `root.pipe(node)`               | `S`   | `R extends S` | A root keeps one state type, so a node may widen it but not replace it.                           |
+
+An `Err` is typed with the node's output state, but its partial state is the
+state reached when the failure happened, which may be an earlier stage's state.
+For the same reason, a `Catch` or `rescueWith` handler is typed to read the
+boundary's input `S`, but it receives that partial state. In a chain whose stages
+change the state type, read only keys every stage has, or check with `present()`.
 
 `berylx<S>()` is a convenience wrapper around constructors such as `Task.of()`,
 `Root.of()`, and `Flow.of()`. It fixes `S` and infers `R`, returns the same classes,

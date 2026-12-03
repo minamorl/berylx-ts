@@ -46,12 +46,15 @@ export class Root<S = any> {
     return new Root(value, options);
   }
 
-  /** Execute a node and commit its state only when the result is Ok. */
-  pipe(other: BerylxNode<S>): Result<S> {
+  /**
+   * Execute a node and commit its state only when the result is Ok. The root keeps
+   * one state type S, so the node may widen S (R extends S) but not replace it.
+   */
+  pipe<R extends S>(other: BerylxNode<S, R>): Result<R> {
     return this.call(other);
   }
 
-  call(node: BerylxNode<S>, handlers: HandlerMap = EffectTree.realHandlers()): Result<S> {
+  call<R extends S>(node: BerylxNode<S, R>, handlers: HandlerMap = EffectTree.realHandlers()): Result<R> {
     const result = new State<S>(this.value).call(node, handlers);
     return this.commitResult(result);
   }
@@ -98,7 +101,7 @@ export class Root<S = any> {
     };
   }
 
-  protected commitResult(result: Result<S>): Result<S> {
+  protected commitResult<R extends S>(result: Result<R>): Result<R> {
     if (result instanceof Ok) {
       this.commit(result.focus);
     }

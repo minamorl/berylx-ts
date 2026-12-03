@@ -14,12 +14,13 @@ export interface Berylx<S> {
   /** R is the output state, inferred from the callback's (awaited) return. */
   asyncTask<R>(name: string, block: AsyncTaskBlock<S, R>): AsyncTask<S, R>;
   when(name: string, block: (focus: Focus<S, []>) => unknown): When<S>;
-  catch(
+  /** H is the recovered state, inferred from the handler; the boundary yields S | H. */
+  catch<H = S>(
     name?: string,
-    handler?: RescueHandler<S> | null,
+    handler?: RescueHandler<S, H> | null,
     options?: CatchOptions,
-    block?: RescueHandlerBlock<S>,
-  ): Catch<S>;
+    block?: RescueHandlerBlock<S, H>,
+  ): Catch<S, H>;
   focus(value: S): Focus<S, []>;
   /** Alias for focus. */
   lay(value: S): Focus<S, []>;
@@ -32,6 +33,8 @@ export interface Berylx<S> {
  * Declare the workflow state type once and reuse it across factories.
  * The returned factories create the same instances as Task.of<S>, Flow.of<S>,
  * and the other class factories; execution and composition are unchanged.
+ * S is the input state of the factories' nodes; their outputs are inferred, and
+ * then carries each node's output into the next node's input.
  *
  * @example
  * const b = berylx<Order>();
@@ -45,7 +48,7 @@ export function berylx<S>(): Berylx<S> {
     task: (name, block) => Task.of(name, block),
     asyncTask: (name, block) => AsyncTask.of(name, block),
     when: (name, block) => When.of<S>(name, block),
-    catch: (name, handler, options, block) => Catch.of<S>(name, handler, options, block),
+    catch: (name, handler, options, block) => Catch.of(name, handler, options, block),
     focus: (value) => Focus.of<S>(value),
     lay: (value) => Focus.of<S>(value),
     flow: (value) => Flow.of(value as S) as Flow<S>,
