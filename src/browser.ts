@@ -8,12 +8,12 @@ export { Root, type RootEvent, type RootOptions } from './root.js';
 export { Flow } from './flow.js';
 export { State } from './state.js';
 export { Merge, type Reducer } from './merge.js';
-export { Perform } from './perform.js';
+export { Perform, defineEffect, type EffectRef, type EffectPayloadArgs } from './perform.js';
 export { ControlSignal } from './control-signal.js';
 
 // Workflow combinators
-export { Task, type TaskBlock } from './task.js';
-export { AsyncTask, type AsyncTaskBlock } from './async-task.js';
+export { Task, type TaskBlock, type TaskReturn, type TaskInput, type TaskOutput } from './task.js';
+export { AsyncTask, type AsyncTaskBlock, type AsyncTaskInput, type AsyncTaskOutput } from './async-task.js';
 export { Sequence } from './sequence.js';
 export { Parallel, type ParallelOnErr } from './parallel.js';
 export { When, Else, Branch, type Predicate, type BranchArm } from './branch.js';
@@ -87,6 +87,6 @@ export function run<S = any>(workflow: BerylxNode<S>, focus: unknown): Result<S>
   return (FlowClass.of(focus) as FlowClass<S>).call(workflow);
 }
 
-export function task<S = any>(name: string, block: TaskBlock<S>): TaskClass<S> {
-  return TaskClass.of<S>(name, block);
+export function task<S, R>(name: string, block: TaskBlock<S, R>): TaskClass<S, R> {
+  return TaskClass.of(name, block);
 }

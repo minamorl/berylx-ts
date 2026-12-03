@@ -9,6 +9,60 @@ This document describes the staged plan to replace those packages with
 `berylx-ts`, the TypeScript port of the Ruby Berylx gem. The compatibility features
 are implemented; consumer migration and deprecation remain separate work.
 
+## Typed tasks and effects (breaking change)
+
+Tasks now carry an input state and an output state, and effects are typed values.
+The old single-type forms and string-tag effects were removed without a
+compatibility layer. Runtime behavior of tasks, composition, and handler maps is
+unchanged.
+
+### Tasks: `Task<S>` becomes `Task<S, R>`
+
+`S` is the input state, read from the focus the task is laid on. `R` is the output
+state, inferred from the callback's return. The type parameters have no defaults.
+
+| Before                                    | After                                                                  |
+| ----------------------------------------- | ---------------------------------------------------------------------- |
+| `Task<S>`, `AsyncTask<S>`                 | `Task<S, R>`, `AsyncTask<S, R>`; write `Task<S, S>` for the same state |
+| `TaskBlock<S>`, `AsyncTaskBlock<S>`       | `TaskBlock<S, R>`, `AsyncTaskBlock<S, R>`                              |
+| `Task.of<S>(name, block)`, `task<S>(...)` | `Task.of<S, R>(...)`, or let both be inferred                          |
+| A callback returning any value            | Return a `Focus<R>` or a `Result<R>`; other values are errors          |
+| Unannotated `Task.of(name, (focus) => …)` | Annotate the focus, or build tasks with `berylx<S>().task(...)`        |
+
+Without an annotation and outside `berylx<S>()`, nothing fixes `S`, so the focus is
+typed `Focus<unknown, []>`. For dynamic state, write `(focus: Focus<any, []>) => …`.
+`berylx<S>().task` and `.asyncTask` still fix `S` and now infer `R`. A subclass
+that overrides `static of` must declare both type parameters. `TaskInput<T>`,
+`TaskOutput<T>`, `AsyncTaskInput<T>`, and `AsyncTaskOutput<T>` read the two types
+from a task. Composition with `then` and `par` still runs on `S`.
+
+### Effects: `perform(tag, payload)` becomes `perform(effect, payload)`
+
+`Perform#perform` no longer accepts a string tag. Define each effect once with
+`defineEffect(tag, decode)` and pass the value. The decoder receives the
+handler's raw answer, and its return type becomes the result type of the call:
+
+```ts
+import { defineEffect } from "@minamorl/berylx";
+
+// Before
+const user = performer.perform("lookup_user", { id: 7 }) as User;
+
+// After
+const lookupUser = defineEffect<User, { id: number }>(
+  "lookup_user",
+  decodeUser,
+);
+const user = performer.perform(lookupUser, { id: 7 }); // User
+```
+
+Handler maps are still keyed by the tag string, so handlers need no changes. The
+payload may be omitted only when the payload type admits `undefined`, and an
+omitted payload still reaches the handler as `null`. Passing a string throws a
+`TypeError`. For async handlers, give an `async` decoder that awaits the raw
+answer. `waitForHumanLogin` performs its effect this way; handlers registered
+under `BERYLX_HUMAN_LOGIN` keep working.
+
 ## API mapping
 
 | Existing API                      | Berylx API                              | Migration notes                                                                           |

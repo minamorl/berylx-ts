@@ -122,15 +122,53 @@ Plain objects and arrays are defensively copied and deeply frozen. Values such a
 `Map`, `Set`, `Date`, typed arrays, and class instances are retained as supplied;
 their internals are not frozen by `Focus`.
 
-A workflow keeps one state type throughout composition. `set()` must accept the
-type at its path; it does not widen the state type. Include fields that later
-steps populate in your state interface. This keeps composition and error messages
-manageable without modeling every step as a separate `Task<Input, Output>` type.
+A task has two types, `Task<S, R>`. `S` is the input state, read from the focus
+the task is laid on. `R` is the output state, inferred from what the callback
+returns: a `Focus<R>` or a `Result<R>`. Any other return value is a type error.
+`TaskInput<T>` and `TaskOutput<T>` read the two types back from a task, and
+`AsyncTaskInput<T>` and `AsyncTaskOutput<T>` do the same for async tasks.
 
-`berylx<S>()` is a convenience wrapper around constructors such as `Task.of<S>()`,
-`Root.of()`, and `Flow.of()`. It returns the same classes and adds no separate
-execution mechanism. For dynamic state, unparameterized `Task.of()` and
-`Focus<any>` remain available. `Lay` is an alias for `Focus`.
+```ts
+import {
+  Focus,
+  Task,
+  berylx,
+  type TaskInput,
+  type TaskOutput,
+} from "@minamorl/berylx";
+
+interface Order {
+  user: { name: string };
+  total: number;
+}
+interface Summary {
+  label: string;
+  count: number;
+}
+
+const order = berylx<Order>().lay({ user: { name: "Mina" }, total: 2 });
+const summarize = Task.of("summarize", (focus: typeof order) =>
+  Focus.of<Summary>({
+    label: focus.at("user").at("name").get(),
+    count: focus.at("total").get(),
+  }),
+);
+
+type In = TaskInput<typeof summarize>; // Order
+type Out = TaskOutput<typeof summarize>; // Summary
+```
+
+Composition with `then` and `par` runs on the input state `S`; it does not carry
+`R` forward. A workflow keeps one state type throughout composition. `set()` must
+accept the type at its path; it does not widen the state type. Include fields
+that later steps populate in your state interface.
+
+`berylx<S>()` is a convenience wrapper around constructors such as `Task.of()`,
+`Root.of()`, and `Flow.of()`. It fixes `S` and infers `R`, returns the same classes,
+and adds no separate execution mechanism. `Task` has no default type arguments:
+a callback outside `berylx<S>()` with no annotation has nothing to read `S` from
+and gets `unknown`. For dynamic state, annotate the focus as `Focus<any, []>`.
+`Lay` is an alias for `Focus`.
 
 ## Composing workflows
 
@@ -161,18 +199,20 @@ Every parallel branch starts from the same base snapshot. The default reducer,
 - Incompatible updates to the same path return an `Err` with code `merge_conflict`.
 
 ```ts
-import { Flow, Task } from "@minamorl/berylx";
+import { berylx } from "@minamorl/berylx";
 
-const setA = Task.of("set_a", (focus) => focus.at("a").set(1));
-const setB = Task.of("set_b", (focus) => focus.at("b").set(1));
+const pair = berylx<{ a: number; b: number }>();
+const setA = pair.task("set_a", (focus) => focus.at("a").set(1));
+const setB = pair.task("set_b", (focus) => focus.at("b").set(1));
 
-const merged = Flow.of({ a: 0, b: 0 }).call(setA.par(setB));
+const merged = pair.flow({ a: 0, b: 0 }).call(setA.par(setB));
 merged.focus.toObject(); // { a: 1, b: 1 }
 
-const paid = Task.of("paid", (focus) => focus.at("status").set("paid"));
-const trial = Task.of("trial", (focus) => focus.at("status").set("trial"));
+const billing = berylx<{ status: "paid" | "trial" | null }>();
+const paid = billing.task("paid", (focus) => focus.at("status").set("paid"));
+const trial = billing.task("trial", (focus) => focus.at("status").set("trial"));
 
-const conflict = Flow.of({ status: null }).call(paid.par(trial));
+const conflict = billing.flow({ status: null }).call(paid.par(trial));
 if (conflict.isErr()) {
   conflict.code; // 'merge_conflict'
   conflict.focus.toObject(); // { status: null }
@@ -218,24 +258,42 @@ are also converted to `Err` results. A `BerylxError` records information such as
 the error code, failed task, trace, cause, and parallel failures.
 
 ```ts
-import { Catch, Root, Task } from "@minamorl/berylx";
+import { berylx } from "@minamorl/berylx";
 
-const charge = Task.of("charge", (focus) =>
+interface Checkout {
+  chargeAttempted: boolean;
+  failure: string | null;
+  notified: boolean;
+}
+
+const checkout = berylx<Checkout>();
+
+const charge = checkout.task("charge", (focus) =>
   focus
     .at("chargeAttempted")
     .set(true)
     .reject("payment_failed", "Card declined"),
 );
 
-const recordFailure = Catch.of("record_failure", null, {}, (error, focus) =>
-  focus
-    .at("failure")
-    .set(error instanceof Error ? error.message : String(error)),
+const recordFailure = checkout.catch(
+  "record_failure",
+  null,
+  {},
+  (error, focus) =>
+    focus
+      .at("failure")
+      .set(error instanceof Error ? error.message : String(error)),
 );
 
-const notify = Task.of("notify", (focus) => focus.at("notified").set(true));
+const notify = checkout.task("notify", (focus) =>
+  focus.at("notified").set(true),
+);
 const workflow = charge.then(recordFailure).then(notify);
-const root = Root.of({ chargeAttempted: false });
+const root = checkout.root({
+  chargeAttempted: false,
+  failure: null,
+  notified: false,
+});
 
 const result = root.pipe(workflow);
 result.focus.toObject();
@@ -243,8 +301,8 @@ result.focus.toObject();
 ```
 
 Without `recordFailure`, the sequence returns an `Err` containing
-`{ chargeAttempted: true }`, skips `notify`, and leaves `root.state()` at
-`{ chargeAttempted: false }`.
+`{ chargeAttempted: true, failure: null, notified: false }`, skips `notify`, and
+leaves `root.state()` at `{ chargeAttempted: false, failure: null, notified: false }`.
 
 `Catch` passes successful results through and runs its handler only for a matching
 failure. Fatal errors are excluded by default; `{ fatal: true }` opts into
@@ -257,14 +315,16 @@ Use `AsyncTask.of()` for callbacks that return promises, and run workflows that
 contain them with `EffectTree.runAsync()`:
 
 ```ts
-import { AsyncTask, EffectTree } from "@minamorl/berylx";
+import { EffectTree, berylx } from "@minamorl/berylx";
 
-const loadName = AsyncTask.of("load_name", async (focus) => {
+const cart = berylx<{ name: string; total: number }>();
+
+const loadName = cart.asyncTask("load_name", async (focus) => {
   const name = await Promise.resolve("Mina");
   return focus.at("name").set(name);
 });
 
-const loadTotal = AsyncTask.of("load_total", async (focus) => {
+const loadTotal = cart.asyncTask("load_total", async (focus) => {
   const total = await Promise.resolve(42);
   return focus.at("total").set(total);
 });
@@ -359,6 +419,55 @@ Handler maps let you add execution policies such as auditing or retry logic
 without changing workflow definitions. Dry runs use the same effect structure
 with different handlers.
 
+### Typed effects
+
+Effects are values. `defineEffect(tag, decode)` names the handler by `tag` and
+gives a decoder that checks the handler's raw answer. Performing the effect
+returns the decoder's return type, and the payload is checked against `P`. A task
+receives the performer as its second callback parameter:
+
+```ts
+import { EffectTree, berylx, defineEffect } from "@minamorl/berylx";
+
+interface User {
+  id: number;
+  name: string;
+}
+
+function decodeUser(raw: unknown): User {
+  const user = raw as Partial<User> | null;
+  if (typeof user?.id !== "number" || typeof user.name !== "string") {
+    throw new TypeError("lookup_user must answer a User");
+  }
+  return { id: user.id, name: user.name };
+}
+
+const lookupUser = defineEffect<User, { id: number }>(
+  "lookup_user",
+  decodeUser,
+);
+
+const greet = berylx<{ id: number; greeting: string }>().task(
+  "greet",
+  (focus, performer) => {
+    const user = performer.perform(lookupUser, { id: focus.at("id").get() }); // User
+    return focus.at("greeting").set(`Hello, ${user.name}!`);
+  },
+);
+
+const handlers = EffectTree.realHandlers({
+  lookup_user: (payload) => ({
+    id: (payload as { id: number }).id,
+    name: "Mina",
+  }),
+});
+EffectTree.run(greet, { id: 7, greeting: "" }, handlers);
+```
+
+The payload may be omitted only when `P` admits `undefined`; an omitted payload
+reaches the handler as `null`. A decoder for an async handler receives the
+promise, so declare it `async` and the effect returns a `Promise`.
+
 ## API overview
 
 | Area           | Exports                                                                                              |
@@ -367,7 +476,7 @@ with different handlers.
 | Composition    | `Task`, `AsyncTask`, `Sequence`, `Parallel`, `When`, `Else`, `Branch`, `Catch`, `Rescue`, `Workflow` |
 | Results        | `Ok`, `Err`, `ResultOps`, `BerylxError`                                                              |
 | Merge reducers | `Merge.strict`, `Merge.deep`, `Merge.keepLeft`, `Merge.keepRight`                                    |
-| Execution      | `EffectTree`, `Perform`, `Darkcore`                                                                  |
+| Execution      | `EffectTree`, `Perform`, `defineEffect`, `Darkcore`                                                  |
 | Graphs         | `Graph`, `Graph.toDot()`, `Graph.toMermaid()`                                                        |
 | Compatibility  | `attachRoot`, `fromCrayResult`, `toCrayResult`, `Cray`, `CraySuccess`, `CrayFailure`                 |
 | Helpers        | `run(workflow, focus)`, `task(name, block)`                                                          |

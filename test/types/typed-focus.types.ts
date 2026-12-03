@@ -24,11 +24,11 @@ import {
   type AsyncTaskBlock,
 } from '../../src/index.js';
 
-class ExistingTask<S> extends Task<S> {
-  static override of<S>(name: string, block: TaskBlock<S>): Task<S> { return new Task(name, block); }
+class ExistingTask<S, R> extends Task<S, R> {
+  static override of<S, R>(name: string, block: TaskBlock<S, R>): Task<S, R> { return new Task(name, block); }
 }
-class ExistingAsyncTask<S> extends AsyncTask<S> {
-  static override of<S>(name: string, block: AsyncTaskBlock<S>): AsyncTask<S> { return new AsyncTask(name, block); }
+class ExistingAsyncTask<S, R> extends AsyncTask<S, R> {
+  static override of<S, R>(name: string, block: AsyncTaskBlock<S, R>): AsyncTask<S, R> { return new AsyncTask(name, block); }
 }
 const compatibleFactory = (original: Berylx<Order>): Berylx<Order> => ({ ...original, task: (name, block) => Task.of(name, block) });
 
@@ -79,7 +79,7 @@ const markPaid = b.task('markPaid', (focus) => focus.at('status').set('paid'));
 // Composition preserves the same state type.
 const seq = strip.then(bump);
 const par = strip.par(bump);
-task<Order>('typed-workers', (f) => f).par(bump).par(strip).workers(2);
+task<Order, Order>('typed-workers', (f) => f).par(bump).par(strip).workers(2);
 new Parallel([bump, strip]).par(bump).workers(2).reduce(Merge.strict<Order>()).accumulate();
 let legacyTask = task('first', (f) => f);
 legacyTask = Task.of('second', (f) => f);
@@ -105,8 +105,8 @@ const okObject: Order = ok.focus.toObject();
 const strictReducer = Merge.strict<Order>();
 const typedPar = strip.par(bump);
 
-// Untyped use remains supported through the default S = any.
-const untypedTask = Task.of('legacy', (focus) => focus.at('whatever').at('nested').set(1));
+// Untyped use is spelled out: S and R have no defaults, so annotate the focus as any.
+const untypedTask = Task.of('legacy', (focus: Focus<any, []>) => focus.at('whatever').at('nested').set(1));
 const untypedResult = Flow.of({ whatever: { nested: 0 } }).call(untypedTask);
 const untypedWhen = When.of('any', (focus) => focus.at('x').get());
 
