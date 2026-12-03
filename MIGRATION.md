@@ -34,7 +34,34 @@ typed `Focus<unknown, []>`. For dynamic state, write `(focus: Focus<any, []>) =>
 `berylx<S>().task` and `.asyncTask` still fix `S` and now infer `R`. A subclass
 that overrides `static of` must declare both type parameters. `TaskInput<T>`,
 `TaskOutput<T>`, `AsyncTaskInput<T>`, and `AsyncTaskOutput<T>` read the two types
-from a task. Composition with `then` and `par` still runs on `S`.
+from a task.
+
+### Composition: `then` carries the output, `put` widens the state
+
+`then` now feeds the previous node's output into the next node's input, and
+`Focus#put` on a new key widens the state type. Runtime behavior is unchanged.
+
+| Before                                                   | After                                                                                                               |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `put(key, value)` accepts only keys of `S`               | A new key returns `Focus<S & { [key]: V }>`; an existing key still keeps `S`                                        |
+| `put` on a union state or under an array index           | A key only some union members have is an error; under an array index the new key is optional on every element       |
+| Optional fields declared up front for later steps        | Let the step that fills the field `put` it; its output type carries the field                                       |
+| `BerylxNode<S>`, one state for input and output          | `BerylxNode<S, R>`; `R` defaults to `S`                                                                             |
+| `a.then(b)` with `b: BerylxNode<S>`                      | `b` reads `a`'s output: `Task<S, R>.then(BerylxNode<R, T>)` is a node from `S` to `T`                               |
+| `a.par(b)` typed `S`                                     | Output `A & B`, matching the strict merge                                                                           |
+| `parallel.reduce(reducer)` keeps the parallel type       | Output is the reducer's state `O`, which must accept the input `S` and every branch output; a later `par` keeps `O` |
+| `When…then(a).or(…then(b))` typed `S`                    | Output `A \| B`                                                                                                     |
+| `Catch<S>`, `RescueHandlerBlock<S>` returning any value  | `Catch<S, H>` with output `S \| H`; the block returns a `Focus<H>` or a `Result<H>`                                 |
+| `rescueWith(handler)` typed `S`                          | Output `A \| H`                                                                                                     |
+| `Sequence<S>`, `Parallel<S>`, `Branch<S>`, `Rescue<S>`   | Second type parameter for the output, defaulting to `S`; `Parallel` also has the join `J`                           |
+| `Flow#call`, `State#call`, `run(...)` return `Result<S>` | They return `Result<R>`, the node's output                                                                          |
+| `Root#pipe`, `Root#call` accept `BerylxNode<S>`          | They accept `BerylxNode<S, R>` with `R extends S`                                                                   |
+
+The next node's input must match the previous output exactly: `Focus` is
+invariant in its state type, so a node typed for a narrower state is not accepted
+after a widened one. Annotate it with the widened type, for example
+`berylx<TaskOutput<typeof previous>>()`. A rescue or catch block that returned a
+raw value must now return a focus or a result.
 
 ### Effects: `perform(tag, payload)` becomes `perform(effect, payload)`
 

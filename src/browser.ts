@@ -3,7 +3,7 @@ export { VERSION } from './version.js';
 // Core state and execution
 export { BerylxError, type BerylxErrorContext } from './error.js';
 export { Ok, Err, ResultOps, type Result, type Callable } from './result.js';
-export { Focus, KeyError, type PathKey, type PathAt, type KeysAt } from './focus.js';
+export { Focus, KeyError, type PathKey, type PathAt, type KeysAt, type ExtendAt, type AnyKeysAt } from './focus.js';
 export { Root, type RootEvent, type RootOptions } from './root.js';
 export { Flow } from './flow.js';
 export { State } from './state.js';
@@ -15,7 +15,7 @@ export { ControlSignal } from './control-signal.js';
 export { Task, type TaskBlock, type TaskReturn, type TaskInput, type TaskOutput } from './task.js';
 export { AsyncTask, type AsyncTaskBlock, type AsyncTaskInput, type AsyncTaskOutput } from './async-task.js';
 export { Sequence } from './sequence.js';
-export { Parallel, type ParallelOnErr } from './parallel.js';
+export { Parallel, type ParallelOnErr, type ParallelJoin, type ParallelReducer } from './parallel.js';
 export { When, Else, Branch, type Predicate, type BranchArm } from './branch.js';
 export {
   Rescue,
@@ -82,8 +82,8 @@ import type { Result } from './result.js';
 /** Alias for Focus. */
 export const Lay = FocusClass;
 
-/** Execute a workflow through Flow from the supplied state. */
-export function run<S = any>(workflow: BerylxNode<S>, focus: unknown): Result<S> {
+/** Execute a workflow through Flow from the supplied state; the result carries its output R. */
+export function run<S = any, R = S>(workflow: BerylxNode<S, R>, focus: unknown): Result<R> {
   return (FlowClass.of(focus) as FlowClass<S>).call(workflow);
 }
 

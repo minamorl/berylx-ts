@@ -25,11 +25,11 @@ export class Flow<S = any> {
    * Execute both composed workflows and individual tasks through EffectTree.
    * Its TASK handler invokes Task.call for leaf nodes.
    */
-  call(node: BerylxNode<S>, handlers: HandlerMap = EffectTree.realHandlers()): Result<S> {
+  call<R>(node: BerylxNode<S, R>, handlers: HandlerMap = EffectTree.realHandlers()): Result<R> {
     return EffectTree.run(node, this.focus, handlers);
   }
 
-  then(other: BerylxNode<S>): Result<S> {
+  then<R>(other: BerylxNode<S, R>): Result<R> {
     return this.call(other);
   }
 }

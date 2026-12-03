@@ -8,46 +8,54 @@ import { Rescue, RescueBlock, type RescueHandlerBlock } from './rescue.js';
 import { EffectTree } from './effect-tree/index.js';
 import { Graph } from './graph.js';
 
-export class Sequence<S = any> implements BerylxNode<S> {
-  readonly steps: readonly BerylxNode<S>[];
+/**
+ * Steps run in order; each step reads the previous step's output. S is the input
+ * of the first step and R the output of the last. The step list itself is not
+ * typed step by step: then is the typed way to build a sequence.
+ */
+export class Sequence<S = any, R = S> implements BerylxNode<S, R> {
+  readonly steps: readonly BerylxNode<any, any>[];
 
-  constructor(steps: BerylxNode<S>[]) {
+  constructor(steps: BerylxNode<any, any>[]) {
     this.steps = Object.freeze(
       steps.flatMap((s) => (s instanceof Sequence ? [...s.steps] : [s])),
     );
   }
 
-  then(other: BerylxNode<S>): BerylxNode<S> {
-    return new Sequence<S>([...this.steps, other]);
+  then<T>(other: BerylxNode<R, T>): Sequence<S, T> {
+    return new Sequence<S, T>([...this.steps, other]);
   }
 
-  par(other: BerylxNode<S>): BerylxNode<S> {
-    return new Parallel<S>([this, other]);
+  par<T>(other: BerylxNode<S, T>): Parallel<S, R & T, 'merge', R | T> {
+    return new Parallel<S, R & T, 'merge', R | T>([this, other]);
   }
 
-  rescueWith(
-    handler: BerylxNode<S> | null,
+  rescueWith<H = R>(
+    handler: BerylxNode<S, H> | null,
     name?: string | null,
-    block?: RescueHandlerBlock<S>,
-  ): BerylxNode<S> {
-    return Sequence.buildRescue<S>(this, handler, name, block);
+    block?: RescueHandlerBlock<S, H>,
+  ): Rescue<S, R | H> {
+    return Sequence.buildRescue<S, R, H>(this, handler, name, block);
   }
 
-  /** Prefer a supplied recovery callback over the handler node. */
-  static buildRescue<S = any>(
-    body: BerylxNode<S>,
-    handler: BerylxNode<S> | null,
+  /**
+   * Prefer a supplied recovery callback over the handler node. An Ok body passes
+   * its output R through; an Err runs the handler, which yields H.
+   */
+  static buildRescue<S, R, H>(
+    body: BerylxNode<S, R>,
+    handler: BerylxNode<S, H> | null,
     name?: string | null,
-    block?: RescueHandlerBlock<S>,
-  ): Rescue<S> {
-    const rescueHandler = block ? new RescueBlock<S>(name ?? 'rescue', block) : handler;
+    block?: RescueHandlerBlock<S, H>,
+  ): Rescue<S, R | H> {
+    const rescueHandler = block ? new RescueBlock<S, H>(name ?? 'rescue', block) : handler;
     if (!rescueHandler) {
       throw new Error('rescueWith requires a task or block');
     }
-    return new Rescue<S>(body, rescueHandler);
+    return new Rescue<S, R | H>(body, rescueHandler);
   }
 
-  call(focus: unknown): Result<S> {
+  call(focus: unknown): Result<R> {
     return EffectTree.run(this, focus);
   }
 
