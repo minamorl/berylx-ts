@@ -6,7 +6,7 @@ import { Branch } from '../branch.js';
 import { Rescue, Catch } from '../rescue.js';
 import { Ok, Err, type Result } from '../result.js';
 
-export type TaskPayload = [Task | AsyncTask, Focus];
+export type TaskPayload = [Task<any, any> | AsyncTask<any, any>, Focus];
 export type ParallelPayload = [Parallel, Focus];
 export type BranchPayload = [Branch, Focus];
 export type RescuePayload = [Rescue, Focus];

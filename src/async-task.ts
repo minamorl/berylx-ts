@@ -10,18 +10,30 @@ import { Graph } from './graph.js';
 import type { RescueHandlerBlock } from './rescue.js';
 import { Perform } from './perform.js';
 import { ControlSignal } from './control-signal.js';
+import type { TaskReturn } from './task.js';
 
-/** Declare a second parameter to receive Perform for the current handler map. */
-export type AsyncTaskBlock<S = any> = (
+/**
+ * Declare a second parameter to receive Perform for the current handler map.
+ * S is the input state of the laid focus; R is the output state inferred from
+ * the (possibly awaited) return.
+ */
+export type AsyncTaskBlock<S, R> = (
   focus: Focus<S, []>,
   performer: Perform,
-) => Promise<Focus<S, any> | Result<S> | unknown> | Focus<S, any> | Result<S> | unknown;
+) => Promise<TaskReturn<R>> | TaskReturn<R>;
 
-export class AsyncTask<S = any> implements BerylxNode<S>, NamedNode {
+/** The input state type of an async task: the S of the focus it is laid on. */
+export type AsyncTaskInput<T> = T extends AsyncTask<infer S, any> ? S : never;
+
+/** The output state type of an async task, inferred from its callback's return. */
+export type AsyncTaskOutput<T> = T extends AsyncTask<any, infer R> ? R : never;
+
+/** An asynchronous state transition from input state S (the laid focus) to output state R (the awaited return). */
+export class AsyncTask<S, R> implements BerylxNode<S>, NamedNode {
   readonly name: string;
-  private readonly block: AsyncTaskBlock<S>;
+  private readonly block: AsyncTaskBlock<S, R>;
 
-  constructor(name: string, block: AsyncTaskBlock<S>) {
+  constructor(name: string, block: AsyncTaskBlock<S, R>) {
     if (typeof block !== 'function') {
       throw new Error('AsyncTask requires a block');
     }
@@ -29,8 +41,8 @@ export class AsyncTask<S = any> implements BerylxNode<S>, NamedNode {
     this.block = block;
   }
 
-  static of<S = any>(name: string, block: AsyncTaskBlock<S>): AsyncTask<S> {
-    return new AsyncTask<S>(name, block);
+  static of<S, R>(name: string, block: AsyncTaskBlock<S, R>): AsyncTask<S, R> {
+    return new AsyncTask<S, R>(name, block);
   }
 
   /** Await the callback and normalize its output; ordinary exceptions become Err. */

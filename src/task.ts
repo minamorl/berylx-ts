@@ -8,18 +8,31 @@ import type { RescueHandlerBlock } from './rescue.js';
 import { Perform } from './perform.js';
 import { ControlSignal } from './control-signal.js';
 
-/** Accepts a single-argument callback; declare a second parameter to receive Perform. */
-export type TaskBlock<S = any> = (
-  focus: Focus<S, []>,
-  performer: Perform,
-) => Focus<S, any> | Result<S> | unknown;
+/** What a task callback returns: a focus or a result over the output state R. */
+export type TaskReturn<R> = Focus<R, any> | Result<R>;
 
-/** A named state transition. Ordinary exceptions become Err; ControlSignal escapes. */
-export class Task<S = any> implements BerylxNode<S>, NamedNode {
+/**
+ * Accepts a single-argument callback; declare a second parameter to receive Perform.
+ * S is the input state of the laid focus; R is the output state inferred from the return.
+ */
+export type TaskBlock<S, R> = (focus: Focus<S, []>, performer: Perform) => TaskReturn<R>;
+
+/** The input state type of a task: the S of the focus it is laid on. */
+export type TaskInput<T> = T extends Task<infer S, any> ? S : never;
+
+/** The output state type of a task, inferred from its callback's return. */
+export type TaskOutput<T> = T extends Task<any, infer R> ? R : never;
+
+/**
+ * A named state transition from input state S (the laid focus) to output state R
+ * (inferred from the callback's return). Ordinary exceptions become Err;
+ * ControlSignal escapes.
+ */
+export class Task<S, R> implements BerylxNode<S>, NamedNode {
   readonly name: string;
-  private readonly block: TaskBlock<S>;
+  private readonly block: TaskBlock<S, R>;
 
-  constructor(name: string, block: TaskBlock<S>) {
+  constructor(name: string, block: TaskBlock<S, R>) {
     if (typeof block !== 'function') {
       throw new Error('Task requires a block');
     }
@@ -27,8 +40,8 @@ export class Task<S = any> implements BerylxNode<S>, NamedNode {
     this.block = block;
   }
 
-  static of<S = any>(name: string, block: TaskBlock<S>): Task<S> {
-    return new Task(name, block);
+  static of<S, R>(name: string, block: TaskBlock<S, R>): Task<S, R> {
+    return new Task<S, R>(name, block);
   }
 
   call(focus: unknown, performer?: Perform): Result<S> {

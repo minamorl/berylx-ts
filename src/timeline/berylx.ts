@@ -5,7 +5,7 @@ import { BerylxError } from '../error.js';
 import { Focus } from '../focus.js';
 import { Err, Ok, type Result } from '../result.js';
 import type { Root } from '../root.js';
-import type { Perform } from '../perform.js';
+import { defineEffect, type Perform } from '../perform.js';
 import {
   ExecutablePlan,
   Timeline,
@@ -19,9 +19,14 @@ import {
 /** Effect tag used by an AsyncTask to await a predeclared human-login task. */
 export const BERYLX_HUMAN_LOGIN = 'berylx_timeline_human_login';
 
+/** Typed effect behind waitForHumanLogin: the payload is the login task, the answer is awaited and dropped. */
+const humanLogin = defineEffect<Promise<void>, TaskRef>(BERYLX_HUMAN_LOGIN, async (raw) => {
+  await raw;
+});
+
 /** Await a login completion without passing credentials through the workflow. */
 export async function waitForHumanLogin(performer: Perform, task: TaskRef): Promise<void> {
-  await performer.perform(BERYLX_HUMAN_LOGIN, task);
+  await performer.perform(humanLogin, task);
 }
 
 /**

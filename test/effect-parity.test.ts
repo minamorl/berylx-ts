@@ -6,13 +6,26 @@ type AsyncHandler = (payload: unknown) => unknown | Promise<unknown>;
 type HandlerMap = Record<string, Handler>;
 type AsyncHandlerMap = Record<string, AsyncHandler>;
 
+type AnyEffect = Berylx.EffectRef<unknown, unknown>;
+
 interface Performer {
-  perform(tag: string, payload?: unknown): unknown;
+  perform(effect: AnyEffect, payload?: unknown): unknown;
 }
 
 interface AsyncPerformer {
-  perform(tag: string, payload?: unknown): unknown | Promise<unknown>;
+  perform(effect: AnyEffect, payload?: unknown): unknown | Promise<unknown>;
 }
+
+// Effects are values; these pass the handler's answer (or its promise) through.
+const passThrough = (value: unknown): unknown => value;
+const lookup = Berylx.defineEffect<unknown, unknown>('lookup', passThrough);
+const audit = Berylx.defineEffect<unknown, unknown>('audit', passThrough);
+const missing = Berylx.defineEffect<unknown, unknown>('missing', passThrough);
+const pure = Berylx.defineEffect<unknown, unknown>('pure', passThrough);
+const double = Berylx.defineEffect<number, number>('double', (value) => {
+  if (typeof value !== 'number') throw new TypeError('double must answer a number');
+  return value;
+});
 
 type Wrapper = (tag: string, payload: unknown, inner: Handler) => unknown;
 type AsyncWrapper = (tag: string, payload: unknown, inner: AsyncHandler) => unknown | Promise<unknown>;
@@ -85,18 +98,36 @@ describe('Perform and custom handler maps', () => {
     const Perform = exportedPerform();
     const performer = new Perform({ double: (payload) => (payload as number) * 2 });
 
-    expect(performer.perform('double', 21)).toBe(42);
-    expect(() => performer.perform('missing')).toThrow(/no handler/i);
-    expect(() => performer.perform('pure')).toThrow(/reserved/i);
+    expect(performer.perform(double, 21)).toBe(42);
+    expect(() => performer.perform(missing)).toThrow(/no handler/i);
+    expect(() => performer.perform(pure)).toThrow(/reserved/i);
+  });
+
+  it('performs typed effects through their decoder and rejects string tags', () => {
+    const seen: unknown[] = [];
+    const performer = new Berylx.Perform({
+      double: () => 'not a number',
+      echo: (payload) => {
+        seen.push(payload);
+        return payload;
+      },
+    });
+    const echo = Berylx.defineEffect('echo', passThrough);
+
+    expect(() => performer.perform(double, 21)).toThrow(/double must answer a number/);
+    expect(performer.perform(echo)).toBeNull();
+    expect(seen).toEqual([null]);
+    expect(() => performer.perform('echo' as never)).toThrow(/defineEffect/);
+    expect(() => Berylx.defineEffect('echo', undefined as never)).toThrow(/decoder/);
   });
 
   it('passes the currently supplied sync custom map into two-argument Tasks and combinator subtrees', () => {
     const seen: unknown[] = [];
     const left = effectfulTask('left', (focus, perform) =>
-      focus.at('left').set(perform.perform('lookup', { id: 1 })),
+      focus.at('left').set(perform.perform(lookup, { id: 1 })),
     );
     const right = effectfulTask('right', (focus, perform) =>
-      focus.at('right').set(perform.perform('lookup', { id: 2 })),
+      focus.at('right').set(perform.perform(lookup, { id: 2 })),
     );
     const workflow = Berylx.When.of('chosen', () => true).then(left.par(right));
     const handlers = EffectTree.realHandlers({
@@ -116,10 +147,10 @@ describe('Perform and custom handler maps', () => {
   it('passes the currently supplied async custom map into sync and async Tasks in a subtree', async () => {
     const seen: unknown[] = [];
     const sync = effectfulTask('sync', (focus, perform) =>
-      focus.at('sync').set(perform.perform('lookup', 3)),
+      focus.at('sync').set(perform.perform(lookup, 3)),
     );
     const async = effectfulAsyncTask('async', async (focus, perform) =>
-      focus.at('async').set(await perform.perform('lookup', 4)),
+      focus.at('async').set(await perform.perform(lookup, 4)),
     );
     const handlers = EffectTree.asyncRealHandlers({
       lookup: (payload) => {
@@ -346,10 +377,10 @@ describe('RECOVER dispatch and around aspects', () => {
   it('sync around observes TASK, custom effects, combinators, and RECOVER throughout subtrees', () => {
     const observed: string[] = [];
     const custom = effectfulTask('custom', (focus, perform) =>
-      focus.at('value').set(perform.perform('lookup', 2)),
+      focus.at('value').set(perform.perform(lookup, 2)),
     );
     const recovery = effectfulTask('recover', (focus, perform) =>
-      focus.at('recovered').set(perform.perform('lookup', 3)),
+      focus.at('recovered').set(perform.perform(lookup, 3)),
     );
     const workflow = custom.par(ordinaryFailure().rescueWith(recovery));
     const handlers = EffectTree.around(
@@ -379,10 +410,10 @@ describe('RECOVER dispatch and around aspects', () => {
   it('async around awaits inner handlers and observes the wrapped map throughout subtrees and recovery', async () => {
     const observed: string[] = [];
     const custom = effectfulAsyncTask('custom', async (focus, perform) =>
-      focus.at('value').set(await perform.perform('lookup', 4)),
+      focus.at('value').set(await perform.perform(lookup, 4)),
     );
     const recovery = effectfulAsyncTask('recover', async (focus, perform) =>
-      focus.at('recovered').set(await perform.perform('lookup', 5)),
+      focus.at('recovered').set(await perform.perform(lookup, 5)),
     );
     const workflow = custom.par(asyncOrdinaryFailure().rescueWith(recovery));
     const handlers = EffectTree.aroundAsync(
@@ -438,7 +469,7 @@ describe('Darkcore Effect record immutability', () => {
 describe('review regressions: consumer handlers, reducer signals, and callback arity', () => {
   const lookupTask = () =>
     Berylx.Task.of('lookup', (focus, perform) =>
-      focus.at('value').set(perform.perform('lookup', 21)),
+      focus.at('value').set(perform.perform(lookup, 21)),
     );
 
   const lookupHandlers = () =>
@@ -592,7 +623,7 @@ describe('review regressions: consumer handlers, reducer signals, and callback a
     let actualArguments = -1;
     const recovery: Berylx.RescueHandlerBlock = function (_error, _focus, perform) {
       actualArguments = arguments.length;
-      perform.perform('audit', { recovered: true });
+      perform.perform(audit, { recovered: true });
       throw signal;
     };
     const workflow = ordinaryFailure().rescueWith(null, 'recover', recovery);

@@ -9,8 +9,10 @@ import { Catch, type CatchOptions, type RescueHandler, type RescueHandlerBlock }
 
 /** Workflow factories bound to a single root state type S. */
 export interface Berylx<S> {
-  task(name: string, block: TaskBlock<S>): Task<S>;
-  asyncTask(name: string, block: AsyncTaskBlock<S>): AsyncTask<S>;
+  /** R is the output state, inferred from the callback's return. */
+  task<R>(name: string, block: TaskBlock<S, R>): Task<S, R>;
+  /** R is the output state, inferred from the callback's (awaited) return. */
+  asyncTask<R>(name: string, block: AsyncTaskBlock<S, R>): AsyncTask<S, R>;
   when(name: string, block: (focus: Focus<S, []>) => unknown): When<S>;
   catch(
     name?: string,
@@ -40,8 +42,8 @@ export interface Berylx<S> {
  */
 export function berylx<S>(): Berylx<S> {
   return {
-    task: (name, block) => Task.of<S>(name, block),
-    asyncTask: (name, block) => AsyncTask.of<S>(name, block),
+    task: (name, block) => Task.of(name, block),
+    asyncTask: (name, block) => AsyncTask.of(name, block),
     when: (name, block) => When.of<S>(name, block),
     catch: (name, handler, options, block) => Catch.of<S>(name, handler, options, block),
     focus: (value) => Focus.of<S>(value),
