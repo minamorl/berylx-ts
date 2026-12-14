@@ -9,8 +9,17 @@ import { AsyncTask } from '../async-task.js';
 import { Parallel } from '../parallel.js';
 import { Branch } from '../branch.js';
 import { Rescue, RescueBlock, Catch } from '../rescue.js';
+import {
+  Retry,
+  computeRetryDelayMs,
+  normalizeRetryOptions,
+  shouldRetryError,
+  type NormalizedRetryPolicy,
+  type RetryInput,
+} from '../retry.js';
+import type { RateLimiter, Throttle, ThrottleStrategy } from '../throttle.js';
 import type { BerylxNode } from '../node.js';
-import { build, TASK, PARALLEL, BRANCH, RESCUE, RECOVER } from './index.js';
+import { build, TASK, PARALLEL, BRANCH, RESCUE, RECOVER, RETRY, THROTTLE } from './index.js';
 import {
   decodeResult,
   decodeTaskPayload,
@@ -18,6 +27,8 @@ import {
   decodeBranchPayload,
   decodeRescuePayload,
   decodeRecoverPayload,
+  decodeRetryPayload,
+  decodeThrottlePayload,
   type TaskPayload,
 } from './payload.js';
 import {
@@ -25,6 +36,7 @@ import {
   parallelMerge,
   branchMatches,
   rescueFailed,
+  rateLimitedErr,
 } from './combinators.js';
 import { Perform } from '../perform.js';
 
@@ -43,7 +55,7 @@ export function asyncRealHandlers(
   subtree?: Darkcore.AsyncHandlerMap,
 ): Darkcore.AsyncHandlerMap {
   // Read live bindings at call time because index.ts participates in a circular import.
-  const reservedTags = [TASK, PARALLEL, BRANCH, RESCUE, RECOVER];
+  const reservedTags = [TASK, PARALLEL, BRANCH, RESCUE, RECOVER, RETRY, THROTTLE];
   const collisions = Object.keys(effects).filter((tag) =>
     reservedTags.includes(tag),
   );
@@ -70,6 +82,14 @@ export function asyncRealHandlers(
   handlers[RECOVER] = (payload) => {
     const [node, errorResult] = decodeRecoverPayload(payload);
     return realRecoverAsync(node, errorResult, current());
+  };
+  handlers[RETRY] = (payload) => {
+    const [node, focus] = decodeRetryPayload(payload);
+    return runRetryAsync(node, focus, current());
+  };
+  handlers[THROTTLE] = (payload) => {
+    const [node, focus] = decodeThrottlePayload(payload);
+    return runThrottleAsync(node, focus, current());
   };
   Object.assign(handlers, effects);
   return handlers;
@@ -264,4 +284,132 @@ export async function realRecoverAsync(
     handlerResult = await runSubtreeAsync(recovery, errorResult.focus, handlers);
   }
   return handlerResult instanceof Err ? rescueFailed(errorResult, handlerResult) : handlerResult;
+}
+
+/** Run a Retry node asynchronously with backoff, Retry-After delays, and optional throttling. */
+export async function runRetryAsync(
+  node: Retry,
+  focus: Focus,
+  handlers: Darkcore.AsyncHandlerMap,
+): Promise<Result> {
+  return executeRetryAsync(node.policy, focus, (attemptFocus) =>
+    runSubtreeAsync(node.body, attemptFocus, handlers),
+  );
+}
+
+async function executeRetryAsync(
+  policy: NormalizedRetryPolicy,
+  initialFocus: Focus,
+  attemptFn: (focus: Focus) => Promise<Result>,
+  throttleNodeName: string = 'throttle',
+): Promise<Result> {
+  let currentFocus = initialFocus;
+  for (let attempt = 1; attempt <= policy.attempts; attempt += 1) {
+    let result: Result;
+    if (policy.throttle) {
+      const strategy = policy.throttleStrategy ?? policy.throttle.strategy;
+      result = await executeThrottleAsync(
+        policy.throttle,
+        strategy,
+        currentFocus,
+        throttleNodeName,
+        () => attemptFn(currentFocus),
+      );
+    } else {
+      result = await attemptFn(currentFocus);
+    }
+
+    if (result instanceof Ok) {
+      return result;
+    }
+    if (
+      attempt === policy.attempts ||
+      !shouldRetryError(policy, result.error, result.focus, attempt)
+    ) {
+      return result;
+    }
+
+    const delayMs = computeRetryDelayMs(policy, result.error, result.focus, attempt);
+    if (policy.onRetry) {
+      policy.onRetry({
+        attempt,
+        maxAttempts: policy.attempts,
+        delayMs,
+        error: result.error,
+        focus: result.focus,
+      });
+    }
+    if (delayMs > 0) {
+      await policy.sleep(delayMs);
+    }
+    currentFocus = policy.stateMode === 'rewind' ? initialFocus : result.focus;
+  }
+  throw new Error('Retry attempts must be at least 1');
+}
+
+/** Run a Throttle node asynchronously, releasing concurrency slots even on failure or throw. */
+export async function runThrottleAsync(
+  node: Throttle,
+  focus: Focus,
+  handlers: Darkcore.AsyncHandlerMap,
+): Promise<Result> {
+  return executeThrottleAsync(node.limiter, node.strategy, focus, node.name, () =>
+    runSubtreeAsync(node.body, focus, handlers),
+  );
+}
+
+async function executeThrottleAsync(
+  limiter: RateLimiter,
+  strategy: ThrottleStrategy,
+  focus: Focus,
+  nodeName: string,
+  runBody: () => Promise<Result>,
+): Promise<Result> {
+  const grant = await limiter.acquire(strategy);
+  if (!grant.ok) {
+    return rateLimitedErr(focus, nodeName, grant.retryAfterMs);
+  }
+  try {
+    return await runBody();
+  } finally {
+    grant.release();
+  }
+}
+
+/** Wrap asynchronous task execution with a retry policy without editing the workflow. */
+export function withRetryAsync(
+  options: RetryInput,
+  effects: Darkcore.AsyncHandlerMap = {},
+): Darkcore.AsyncHandlerMap {
+  const policy = normalizeRetryOptions(options);
+  return aroundAsync(effects, async (tag, payload, inner) => {
+    if (tag !== TASK) {
+      return inner(payload);
+    }
+    const [task, initialFocus] = decodeTaskPayload(payload);
+    return executeRetryAsync(
+      policy,
+      initialFocus,
+      async (attemptFocus) => decodeResult(await inner([task, attemptFocus])),
+      task.name,
+    );
+  });
+}
+
+/** Wrap asynchronous task execution behind a shared RateLimiter without editing the workflow. */
+export function withThrottleAsync(
+  limiter: RateLimiter,
+  effects: Darkcore.AsyncHandlerMap = {},
+  strategy?: ThrottleStrategy,
+): Darkcore.AsyncHandlerMap {
+  const resolved = strategy ?? limiter.strategy;
+  return aroundAsync(effects, async (tag, payload, inner) => {
+    if (tag !== TASK) {
+      return inner(payload);
+    }
+    const [task, focus] = decodeTaskPayload(payload);
+    return executeThrottleAsync(limiter, resolved, focus, task.name, async () =>
+      decodeResult(await inner([task, focus])),
+    );
+  });
 }

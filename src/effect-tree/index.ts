@@ -11,6 +11,8 @@ import { Sequence } from '../sequence.js';
 import { Parallel } from '../parallel.js';
 import { Branch } from '../branch.js';
 import { Rescue, Catch } from '../rescue.js';
+import { Retry, normalizeRetryOptions, type RetryInput } from '../retry.js';
+import { Throttle, type RateLimiter, type ThrottleStrategy } from '../throttle.js';
 import type { BerylxNode } from '../node.js';
 import { Perform } from '../perform.js';
 import {
@@ -20,6 +22,8 @@ import {
   decodeBranchPayload,
   decodeRescuePayload,
   decodeRecoverPayload,
+  decodeRetryPayload,
+  decodeThrottlePayload,
   type TaskPayload,
 } from './payload.js';
 
@@ -29,8 +33,10 @@ export const PARALLEL = 'berylx_parallel';
 export const BRANCH = 'berylx_branch';
 export const RESCUE = 'berylx_rescue';
 export const RECOVER = 'berylx_recover';
+export const RETRY = 'berylx_retry';
+export const THROTTLE = 'berylx_throttle';
 
-const RESERVED_TAGS = [TASK, PARALLEL, BRANCH, RESCUE, RECOVER] as const;
+const RESERVED_TAGS = [TASK, PARALLEL, BRANCH, RESCUE, RECOVER, RETRY, THROTTLE] as const;
 
 export type AroundWrapper = (
   tag: string,
@@ -67,11 +73,17 @@ function compile(node: BerylxNode): Arrow {
   if (node instanceof Rescue) {
     return (focus: Focus) => Darkcore.op(RESCUE, [node, focus], decodeResult);
   }
+  if (node instanceof Retry) {
+    return (focus: Focus) => Darkcore.op(RETRY, [node, focus], decodeResult);
+  }
+  if (node instanceof Throttle) {
+    return (focus: Focus) => Darkcore.op(THROTTLE, [node, focus], decodeResult);
+  }
   if (node instanceof Catch) {
     return (focus: Focus) => Darkcore.pure(ResultOps.ok(focus));
   }
   throw new Error(
-    `EffectTree supports Task / AsyncTask / Sequence / Parallel / Branch / Rescue / Catch, got ${
+    `EffectTree supports Task / AsyncTask / Sequence / Parallel / Branch / Rescue / Catch / Retry / Throttle, got ${
       (node as { constructor?: { name?: string } })?.constructor?.name ?? typeof node
     }`,
   );
@@ -157,6 +169,14 @@ export function realHandlers(
     const [node, errorResult] = decodeRecoverPayload(payload);
     return realRecover(node, errorResult, current());
   };
+  handlers[RETRY] = (payload) => {
+    const [node, focus] = decodeRetryPayload(payload);
+    return runRetry(node, focus, current());
+  };
+  handlers[THROTTLE] = (payload) => {
+    const [node, focus] = decodeThrottlePayload(payload);
+    return runThrottle(node, focus, current());
+  };
   Object.assign(handlers, effects);
   return handlers;
 }
@@ -191,10 +211,55 @@ export function runSubtree(node: BerylxNode, focus: Focus, handlers: Darkcore.Ha
   return Darkcore.fold(build(node, focus), (x) => x, handlers);
 }
 
+/**
+ * Wrap synchronous task execution with a retry policy without editing the workflow.
+ * Synchronous retries require 0ms delays (e.g. backoff: 'none').
+ */
+export function withRetry(
+  options: RetryInput,
+  effects: Darkcore.HandlerMap = {},
+): Darkcore.HandlerMap {
+  const policy = normalizeRetryOptions(options);
+  return around(effects, (tag, payload, inner) => {
+    if (tag !== TASK) {
+      return inner(payload);
+    }
+    const [task, initialFocus] = decodeTaskPayload(payload);
+    return executeRetrySync(
+      policy,
+      initialFocus,
+      (attemptFocus) => decodeResult(inner([task, attemptFocus])),
+      task.name,
+    );
+  });
+}
+
+/** Wrap synchronous task execution behind a shared RateLimiter without editing the workflow. */
+export function withThrottle(
+  limiter: RateLimiter,
+  effects: Darkcore.HandlerMap = {},
+  strategy?: ThrottleStrategy,
+): Darkcore.HandlerMap {
+  const resolved = strategy ?? limiter.strategy;
+  return around(effects, (tag, payload, inner) => {
+    if (tag !== TASK) {
+      return inner(payload);
+    }
+    const [task, focus] = decodeTaskPayload(payload);
+    return executeThrottleSync(limiter, resolved, focus, task.name, () =>
+      decodeResult(inner([task, focus])),
+    );
+  });
+}
+
 import {
   runParallel,
   runBranch,
   runRescue,
+  runRetry,
+  runThrottle,
+  executeRetrySync,
+  executeThrottleSync,
   realRecover,
   recover,
   branchMatches,
@@ -205,9 +270,13 @@ import {
   runSubtreeAsync,
   asyncRealHandlers,
   aroundAsync,
+  withRetryAsync,
+  withThrottleAsync,
   runParallelAsync,
   runBranchAsync,
   runRescueAsync,
+  runRetryAsync,
+  runThrottleAsync,
   realRecoverAsync,
 } from './async.js';
 
@@ -217,14 +286,20 @@ export const EffectTree = {
   BRANCH,
   RESCUE,
   RECOVER,
+  RETRY,
+  THROTTLE,
   build,
   run,
   realHandlers,
   around,
+  withRetry,
+  withThrottle,
   runSubtree,
   runParallel,
   runBranch,
   runRescue,
+  runRetry,
+  runThrottle,
   realRecover,
   recover,
   branchMatches,
@@ -233,20 +308,38 @@ export const EffectTree = {
   runSubtreeAsync,
   asyncRealHandlers,
   aroundAsync,
+  withRetryAsync,
+  withThrottleAsync,
   runParallelAsync,
   runBranchAsync,
   runRescueAsync,
+  runRetryAsync,
+  runThrottleAsync,
   realRecoverAsync,
 };
 
-export { runParallel, runBranch, runRescue, realRecover, recover, branchMatches, dryRun };
+export {
+  runParallel,
+  runBranch,
+  runRescue,
+  runRetry,
+  runThrottle,
+  realRecover,
+  recover,
+  branchMatches,
+  dryRun,
+};
 export {
   runAsync,
   runSubtreeAsync,
   asyncRealHandlers,
   aroundAsync,
+  withRetryAsync,
+  withThrottleAsync,
   runParallelAsync,
   runBranchAsync,
   runRescueAsync,
+  runRetryAsync,
+  runThrottleAsync,
   realRecoverAsync,
 } from './async.js';

@@ -4,6 +4,8 @@ import type { RescueHandlerBlock } from './rescue.js';
 import { Flow } from './flow.js';
 import { Sequence } from './sequence.js';
 import { Graph } from './graph.js';
+import { Retry, type RetryInput } from './retry.js';
+import { Throttle, type RateLimiter, type ThrottleOptions } from './throttle.js';
 
 export class Workflow implements BerylxNode {
   readonly name: string;
@@ -33,6 +35,14 @@ export class Workflow implements BerylxNode {
 
   rescueWith(handler: BerylxNode | null, name?: string | null, block?: RescueHandlerBlock): BerylxNode {
     return Sequence.buildRescue(this.body, handler, name, block);
+  }
+
+  retry(options: RetryInput): Retry {
+    return new Retry(this.body, options);
+  }
+
+  throttle(limiter: RateLimiter, options?: ThrottleOptions): Throttle {
+    return new Throttle(this.body, limiter, options);
   }
 
   compile(): Graph {

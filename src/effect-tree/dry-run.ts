@@ -4,14 +4,28 @@ import { Focus } from '../focus.js';
 import type { Parallel } from '../parallel.js';
 import type { Branch } from '../branch.js';
 import type { Rescue } from '../rescue.js';
+import type { Retry } from '../retry.js';
+import type { Throttle } from '../throttle.js';
 import type { BerylxNode } from '../node.js';
-import { TASK, PARALLEL, BRANCH, RESCUE, run, runSubtree, type DryRun } from './index.js';
+import {
+  TASK,
+  PARALLEL,
+  BRANCH,
+  RESCUE,
+  RETRY,
+  THROTTLE,
+  run,
+  runSubtree,
+  type DryRun,
+} from './index.js';
 import { branchMatches } from './combinators.js';
 import {
   decodeTaskPayload,
   decodeParallelPayload,
   decodeBranchPayload,
   decodeRescuePayload,
+  decodeRetryPayload,
+  decodeThrottlePayload,
   type TaskPayload,
 } from './payload.js';
 
@@ -41,6 +55,14 @@ function dryHandlers(steps: string[]): Darkcore.HandlerMap {
       const [node, focus] = decodeRescuePayload(payload);
       return dryRescue(node, focus, steps);
     },
+    [RETRY]: (payload) => {
+      const [node, focus] = decodeRetryPayload(payload);
+      return dryRetry(node, focus, steps);
+    },
+    [THROTTLE]: (payload) => {
+      const [node, focus] = decodeThrottlePayload(payload);
+      return dryThrottle(node, focus, steps);
+    },
   };
 }
 
@@ -68,6 +90,18 @@ function dryBranch(node: Branch, focus: Focus, steps: string[]) {
 }
 
 function dryRescue(node: Rescue, focus: Focus, steps: string[]) {
+  runSubtree(node.body, focus, dryHandlers(steps));
+  return ResultOps.ok(focus);
+}
+
+/** Dry runs enumerate the wrapped body once without waiting or retrying. */
+function dryRetry(node: Retry, focus: Focus, steps: string[]) {
+  runSubtree(node.body, focus, dryHandlers(steps));
+  return ResultOps.ok(focus);
+}
+
+/** Dry runs enumerate the wrapped body without consuming limiter capacity. */
+function dryThrottle(node: Throttle, focus: Focus, steps: string[]) {
   runSubtree(node.body, focus, dryHandlers(steps));
   return ResultOps.ok(focus);
 }

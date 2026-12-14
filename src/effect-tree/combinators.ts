@@ -10,6 +10,13 @@ import type { BerylxNode } from '../node.js';
 import type { Branch, Predicate } from '../branch.js';
 import type { Rescue, RescueHandler, Catch } from '../rescue.js';
 import { RescueBlock } from '../rescue.js';
+import {
+  computeRetryDelayMs,
+  shouldRetryError,
+  type NormalizedRetryPolicy,
+  type Retry,
+} from '../retry.js';
+import type { RateLimiter, Throttle, ThrottleStrategy } from '../throttle.js';
 import { runSubtree, RECOVER, type DryRun } from './index.js';
 import type { Reducer } from '../merge.js';
 import { Perform } from '../perform.js';
@@ -168,6 +175,114 @@ export function rescueFailed(originalResult: Err, handlerResult: Err): Err {
     metadata: { rescuedError: originalResult.error.toObject() },
   });
   return new Err(handlerResult.focus, error);
+}
+
+/** Construct a structured rate_limited Err carrying the untouched focus and retryAfterMs metadata. */
+export function rateLimitedErr(focus: Focus, nodeName: string, retryAfterMs: number): Err {
+  const message =
+    retryAfterMs > 0
+      ? `rate limit exceeded; retry after ${retryAfterMs}ms`
+      : 'rate limit exceeded';
+  const error = BerylxError.create('rate_limited', message, {
+    failedNode: nodeName,
+    trace: [nodeName],
+    metadata: { retryAfterMs },
+  });
+  return new Err(focus, error);
+}
+
+/**
+ * Run a Retry node synchronously. Delays must be 0ms (for example backoff: 'none')
+ * because synchronous execution cannot sleep without blocking the JS event loop.
+ */
+export function runRetry(node: Retry, focus: Focus, handlers: Darkcore.HandlerMap): Result {
+  return executeRetrySync(node.policy, focus, (attemptFocus) =>
+    runSubtree(node.body, attemptFocus, handlers),
+  );
+}
+
+/** Shared synchronous retry runner used by both Retry nodes and EffectTree.withRetry. */
+export function executeRetrySync(
+  policy: NormalizedRetryPolicy,
+  initialFocus: Focus,
+  attemptFn: (focus: Focus) => Result,
+  throttleNodeName: string = 'throttle',
+): Result {
+  let currentFocus = initialFocus;
+  for (let attempt = 1; attempt <= policy.attempts; attempt += 1) {
+    let result: Result;
+    if (policy.throttle) {
+      const strategy = policy.throttleStrategy ?? policy.throttle.strategy;
+      result = executeThrottleSync(
+        policy.throttle,
+        strategy,
+        currentFocus,
+        throttleNodeName,
+        () => attemptFn(currentFocus),
+      );
+    } else {
+      result = attemptFn(currentFocus);
+    }
+
+    if (result instanceof Ok) {
+      return result;
+    }
+    if (
+      attempt === policy.attempts ||
+      !shouldRetryError(policy, result.error, result.focus, attempt)
+    ) {
+      return result;
+    }
+
+    const delayMs = computeRetryDelayMs(policy, result.error, result.focus, attempt);
+    if (delayMs > 0) {
+      throw new Error(
+        `Retry delay (${delayMs}ms) requires EffectTree.runAsync; use backoff: "none" for synchronous runs`,
+      );
+    }
+    if (policy.onRetry) {
+      policy.onRetry({
+        attempt,
+        maxAttempts: policy.attempts,
+        delayMs,
+        error: result.error,
+        focus: result.focus,
+      });
+    }
+    currentFocus = policy.stateMode === 'rewind' ? initialFocus : result.focus;
+  }
+  throw new Error('Retry attempts must be at least 1');
+}
+
+/** Run a Throttle node synchronously. */
+export function runThrottle(node: Throttle, focus: Focus, handlers: Darkcore.HandlerMap): Result {
+  return executeThrottleSync(node.limiter, node.strategy, focus, node.name, () =>
+    runSubtree(node.body, focus, handlers),
+  );
+}
+
+/** Shared synchronous throttle gate used by both Throttle nodes and EffectTree.withThrottle. */
+export function executeThrottleSync(
+  limiter: RateLimiter,
+  strategy: ThrottleStrategy,
+  focus: Focus,
+  nodeName: string,
+  runBody: () => Result,
+): Result {
+  const grant = limiter.tryAcquire();
+  if (!grant.ok) {
+    if (strategy === 'reject') {
+      return rateLimitedErr(focus, nodeName, grant.retryAfterMs);
+    }
+    throw new Error(
+      'Throttle waiting requires EffectTree.runAsync; use strategy: "reject" for synchronous runs',
+    );
+  }
+  try {
+    return runBody();
+  } finally {
+    grant.release();
+  }
 }
 
 export type { DryRun };

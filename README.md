@@ -200,6 +200,8 @@ The other combinators follow how the interpreter joins results:
 | `When…then(a).or(Else.then(b))` | `S`   | `A \| B`      | The first matching arm runs; no match is an `Err`, which has no Ok output.                        |
 | `Catch` with handler output `H` | `S`   | `S \| H`      | An Ok passes through unchanged; a caught `Err` becomes the handler's state.                       |
 | `a.rescueWith(h)`               | `S`   | `A \| H`      | An Ok body passes through; an `Err` runs the handler.                                             |
+| `a.retry(opts)`                 | `S`   | `A`           | Retries `a` on matching failures while keeping its input and output types.                        |
+| `a.throttle(limiter)`           | `S`   | `A`           | Gates `a` behind a shared `RateLimiter` while keeping its input and output types.                 |
 | `root.pipe(node)`               | `S`   | `R extends S` | A root keeps one state type, so a node may widen it but not replace it.                           |
 
 An `Err` is typed with the node's output state, but its partial state is the
@@ -226,6 +228,8 @@ and gets `unknown`. For dynamic state, annotate the focus as `Focus<any, []>`.
 | Fallback arm           | `arm.or(Else.then(task))`             | Supply a final unconditional arm.                                 |
 | Recovery boundary      | `workflow.then(Catch.of(...))`        | Recover an earlier failure and allow the sequence to continue.    |
 | Recovery wrapper       | `workflow.rescueWith(handler)`        | Run a handler if the wrapped workflow fails.                      |
+| Retry                  | `workflow.retry(attempts \| options)` | Retry matching failures with backoff, `Retry-After`, or throttle. |
+| Throttling             | `workflow.throttle(limiter)`          | Gate execution behind a shared `RateLimiter`.                     |
 | Execute and commit     | `root.pipe(workflow)`                 | Commit only a successful result.                                  |
 | Execute without a root | `Flow.of(state).call(workflow)`       | Return a result without committing to a root.                     |
 
@@ -387,6 +391,79 @@ limit, the asynchronous interpreter starts parallel branches together. It waits
 for them all to settle before combining results. `EffectTree.runAsync()` returns a result; it does not
 commit to a `Root` automatically.
 
+## Retry and throttling
+
+Attach `.retry(...)` and `.throttle(...)` directly to any workflow node, or wrap
+an entire run from the outside with `EffectTree.withRetry` /
+`EffectTree.withRetryAsync` / `EffectTree.withThrottle` /
+`EffectTree.withThrottleAsync`.
+
+Because failed results carry the partial `Focus` reached before failing, retries
+can resume pagination cursors or honor a server-supplied `Retry-After` delay
+without an external HTTP wrapper library:
+
+```ts
+import { AsyncTask, EffectTree, RateLimiter } from "@minamorl/berylx";
+
+interface ApiState {
+  url: string;
+  retryAfterMs: number | null;
+  data: unknown;
+}
+
+const apiQuota = RateLimiter.of({
+  maxRequests: 5,
+  intervalMs: 1000,
+  maxConcurrent: 2,
+});
+
+const fetchResource = AsyncTask.of<ApiState, ApiState>(
+  "fetch_resource",
+  async (focus) => {
+    const res = await fetch(focus.at("url").get());
+    if (res.status === 429) {
+      const retryAfter = Number(res.headers.get("retry-after") ?? 1) * 1000;
+      return focus
+        .at("retryAfterMs")
+        .set(retryAfter)
+        .reject("rate_limited", "HTTP 429");
+    }
+    if (res.status >= 500) {
+      return focus.reject("upstream_error", `HTTP ${res.status}`);
+    }
+    return focus.at("data").set(await res.json());
+  },
+).retry({
+  attempts: 4,
+  backoff: "exponential_jitter",
+  baseDelayMs: 100,
+  maxDelayMs: 5000,
+  codes: ["rate_limited", "upstream_error", "TypeError"],
+  retryAfter: (_err, focus) => focus.at("retryAfterMs").get(),
+  throttle: apiQuota,
+});
+
+const result = await EffectTree.runAsync(fetchResource, {
+  url: "https://api.example.com/items",
+  retryAfterMs: null,
+  data: null,
+});
+```
+
+- **State across retries**: `stateMode: "carry"` (default) passes the partial
+  `Focus` reached by the failed attempt into the next try; `stateMode: "rewind"`
+  restarts from the entry `Focus` when a task performs non-idempotent updates.
+- **Error filtering**: `codes` and `when` restrict which errors retry, and fatal
+  `BerylxError` instances are skipped by default (`fatal: true` opts in).
+- **Shared `RateLimiter`**: combines a GCRA token bucket (`maxRequests` /
+  `intervalMs` / `burst`), minimum spacing (`minIntervalMs`), and a concurrency
+  semaphore (`maxConcurrent`). Pass `strategy: "reject"` to return `Err` with
+  code `"rate_limited"` and `metadata.retryAfterMs` instead of waiting.
+- **Dry runs & graphs**: `EffectTree.dryRun` never sleeps or consumes quota;
+  `Graph.from(workflow)` renders retry gates (`on error` loop) and throttle gates.
+- See [Retry and throttling](docs/retry.md) for the full option reference and
+  deterministic testing hooks (`clock`, `sleep`, `random`).
+
 ## Timeline
 
 The optional Timeline API coordinates time-based events, human work, and AI or
@@ -515,16 +592,16 @@ promise, so declare it `async` and the effect returns a `Promise`.
 
 ## API overview
 
-| Area           | Exports                                                                                              |
-| -------------- | ---------------------------------------------------------------------------------------------------- |
-| State          | `Focus`, `Lay`, `Root`, `State`, `Flow`, `berylx`                                                    |
-| Composition    | `Task`, `AsyncTask`, `Sequence`, `Parallel`, `When`, `Else`, `Branch`, `Catch`, `Rescue`, `Workflow` |
-| Results        | `Ok`, `Err`, `ResultOps`, `BerylxError`                                                              |
-| Merge reducers | `Merge.strict`, `Merge.deep`, `Merge.keepLeft`, `Merge.keepRight`                                    |
-| Execution      | `EffectTree`, `Perform`, `defineEffect`, `Darkcore`                                                  |
-| Graphs         | `Graph`, `Graph.toDot()`, `Graph.toMermaid()`                                                        |
-| Compatibility  | `attachRoot`, `fromCrayResult`, `toCrayResult`, `Cray`, `CraySuccess`, `CrayFailure`                 |
-| Helpers        | `run(workflow, focus)`, `task(name, block)`                                                          |
+| Area           | Exports                                                                                                                                  |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| State          | `Focus`, `Lay`, `Root`, `State`, `Flow`, `berylx`                                                                                        |
+| Composition    | `Task`, `AsyncTask`, `Sequence`, `Parallel`, `When`, `Else`, `Branch`, `Catch`, `Rescue`, `Retry`, `Throttle`, `RateLimiter`, `Workflow` |
+| Results        | `Ok`, `Err`, `ResultOps`, `BerylxError`                                                                                                  |
+| Merge reducers | `Merge.strict`, `Merge.deep`, `Merge.keepLeft`, `Merge.keepRight`                                                                        |
+| Execution      | `EffectTree`, `Perform`, `defineEffect`, `Darkcore`                                                                                      |
+| Graphs         | `Graph`, `Graph.toDot()`, `Graph.toMermaid()`                                                                                            |
+| Compatibility  | `attachRoot`, `fromCrayResult`, `toCrayResult`, `Cray`, `CraySuccess`, `CrayFailure`                                                     |
+| Helpers        | `run(workflow, focus)`, `task(name, block)`                                                                                              |
 
 `Darkcore` also exports `Maybe`, `Either`, `Result`, `State`, `Validation`, and
 `IOEffects` with `VirtualWorld`. Its `Ok` and `Err` types are separate from

@@ -25,6 +25,27 @@ export {
   type RescueHandlerBlock,
   type CatchOptions,
 } from './rescue.js';
+export {
+  Retry,
+  type BackoffPreset,
+  type BackoffFn,
+  type BackoffStrategy,
+  type RetryStateMode,
+  type RetryAttemptInfo,
+  type RetryOptions,
+  type RetryInput,
+  type NormalizedRetryPolicy,
+} from './retry.js';
+export {
+  RateLimiter,
+  Throttle,
+  type ThrottleStrategy,
+  type SleepFn,
+  type RateLimiterOptions,
+  type RateLimiterSnapshot,
+  type AcquireResult,
+  type ThrottleOptions,
+} from './throttle.js';
 export { Workflow } from './workflow.js';
 export { berylx, type Berylx } from './scoped.js';
 export { Graph } from './graph.js';

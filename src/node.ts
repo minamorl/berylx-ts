@@ -1,5 +1,7 @@
 import type { Result } from './result.js';
 import type { RescueHandlerBlock } from './rescue.js';
+import type { Retry, RetryInput } from './retry.js';
+import type { RateLimiter, Throttle, ThrottleOptions } from './throttle.js';
 
 /** A named leaf, such as Task or RescueBlock, used in graphs and traces. */
 export interface NamedNode {
@@ -44,4 +46,8 @@ export interface BerylxNode<S = any, R = S> {
     name?: string | null,
     block?: RescueHandlerBlock<S, H>,
   ): BerylxNode<S, R | H>;
+  /** Retry this node on qualifying Err results, preserving input S and output R. */
+  retry(options: RetryInput<S>): Retry<S, R>;
+  /** Gate this node behind a shared RateLimiter, preserving input S and output R. */
+  throttle(limiter: RateLimiter, options?: ThrottleOptions): Throttle<S, R>;
 }
