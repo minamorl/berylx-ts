@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/minamorl/berylx-ts/compare/v0.5.0...v0.6.0) (2026-12-14)
+
+
+### Features
+
+* add composable retry and throttling combinators ([#19](https://github.com/minamorl/berylx-ts/issues/19)) ([f594bb4](https://github.com/minamorl/berylx-ts/commit/f594bb4503175904039c0a0385f2c3398fea23da))
+
 ## [0.5.0](https://github.com/minamorl/berylx-ts/compare/v0.4.0...v0.5.0) (2026-12-03)
 
 
