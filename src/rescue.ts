@@ -8,6 +8,8 @@ import { Parallel } from './parallel.js';
 import { EffectTree } from './effect-tree/index.js';
 import { Perform } from './perform.js';
 import { ControlSignal } from './control-signal.js';
+import { Retry, type RetryInput } from './retry.js';
+import { Throttle, type RateLimiter, type ThrottleOptions } from './throttle.js';
 
 /**
  * Declare a third parameter to receive Perform for the current handler map.
@@ -138,6 +140,14 @@ export class Catch<S = any, H = S> implements BerylxNode<S, S | H> {
     return Sequence.buildRescue<S, S | H, G>(this, handler, name, block);
   }
 
+  retry(options: RetryInput<S>): Retry<S, S | H> {
+    return new Retry<S, S | H>(this, options);
+  }
+
+  throttle(limiter: RateLimiter, options?: ThrottleOptions): Throttle<S, S | H> {
+    return new Throttle<S, S | H>(this, limiter, options);
+  }
+
   nodes(): NamedNode[] {
     const h = this.handler as { nodes?: () => NamedNode[] };
     return typeof h.nodes === 'function' ? h.nodes() : [this as unknown as NamedNode];
@@ -179,6 +189,14 @@ export class Rescue<S = any, R = S> implements BerylxNode<S, R> {
     block?: RescueHandlerBlock<S, H>,
   ): Rescue<S, R | H> {
     return Sequence.buildRescue<S, R, H>(this, handler, name, block);
+  }
+
+  retry(options: RetryInput<S>): Retry<S, R> {
+    return new Retry<S, R>(this, options);
+  }
+
+  throttle(limiter: RateLimiter, options?: ThrottleOptions): Throttle<S, R> {
+    return new Throttle<S, R>(this, limiter, options);
   }
 
   nodes(): NamedNode[] {

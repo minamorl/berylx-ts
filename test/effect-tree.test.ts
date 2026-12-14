@@ -103,6 +103,8 @@ describe('EffectTree', () => {
       EffectTree.BRANCH,
       EffectTree.RESCUE,
       EffectTree.RECOVER,
+      EffectTree.RETRY,
+      EffectTree.THROTTLE,
     ]) {
       expect(() => handlers[tag](null)).toThrow(/payload must be/);
     }

@@ -11,6 +11,8 @@ import { Focus } from './focus.js';
 import { Sequence } from './sequence.js';
 import { Parallel } from './parallel.js';
 import { EffectTree } from './effect-tree/index.js';
+import { Retry, type RetryInput } from './retry.js';
+import { Throttle, type RateLimiter, type ThrottleOptions } from './throttle.js';
 
 /** A branch predicate; elseBranch marks an unconditional fallback. */
 export interface Predicate<S = any> {
@@ -74,6 +76,14 @@ export class Branch<S = any, R = S> implements BerylxNode<S, R> {
     block?: RescueHandlerBlock<S, H>,
   ): Rescue<S, R | H> {
     return Sequence.buildRescue<S, R, H>(this, handler, name, block);
+  }
+
+  retry(options: RetryInput<S>): Retry<S, R> {
+    return new Retry<S, R>(this, options);
+  }
+
+  throttle(limiter: RateLimiter, options?: ThrottleOptions): Throttle<S, R> {
+    return new Throttle<S, R>(this, limiter, options);
   }
 
   call(focus: unknown): Result<R> {

@@ -3,6 +3,8 @@ import { Sequence } from './sequence.js';
 import { Parallel } from './parallel.js';
 import { Branch, type BranchArm, type Predicate } from './branch.js';
 import { Rescue } from './rescue.js';
+import { Retry } from './retry.js';
+import { Throttle } from './throttle.js';
 
 export class Graph {
   readonly name: string | null;
@@ -72,6 +74,9 @@ function collectParallelNodes(node: BerylxNode): string[][] {
       ...collectParallelNodes(node.handler as unknown as BerylxNode),
     ];
   }
+  if (node instanceof Retry || node instanceof Throttle) {
+    return collectParallelNodes(node.body);
+  }
   return [];
 }
 
@@ -103,6 +108,12 @@ class DotBuilder {
     }
     if (node instanceof Rescue) {
       return this.buildRescue(node);
+    }
+    if (node instanceof Retry) {
+      return this.buildRetry(node);
+    }
+    if (node instanceof Throttle) {
+      return this.buildThrottle(node);
     }
     return this.buildLeaf((node as unknown as NamedNode).name);
   }
@@ -161,6 +172,23 @@ class DotBuilder {
     return [bodyEntries, [...bodyExits, ...handlerExits]];
   }
 
+  private buildRetry(node: Retry): [string[], string[]] {
+    const gate = this.nextId(`retry (x${node.attempts})`);
+    this.declare(gate);
+    const [bodyEntries, bodyExits] = this.build(node.body);
+    this.connect([gate], bodyEntries);
+    this.connect(bodyExits, [gate], 'on error');
+    return [[gate], bodyExits.length > 0 ? bodyExits : [gate]];
+  }
+
+  private buildThrottle(node: Throttle): [string[], string[]] {
+    const gate = this.nextId(node.name);
+    this.declare(gate);
+    const [bodyEntries, bodyExits] = this.build(node.body);
+    this.connect([gate], bodyEntries);
+    return [[gate], bodyExits.length > 0 ? bodyExits : [gate]];
+  }
+
   private connect(fromIds: string[], toIds: string[], label: string | null = null): void {
     for (const from of fromIds) {
       for (const to of toIds) {
@@ -210,6 +238,12 @@ class MermaidBuilder {
     }
     if (node instanceof Rescue) {
       return this.buildRescue(node);
+    }
+    if (node instanceof Retry) {
+      return this.buildRetry(node);
+    }
+    if (node instanceof Throttle) {
+      return this.buildThrottle(node);
     }
     return this.buildLeaf((node as unknown as NamedNode).name);
   }
@@ -262,6 +296,21 @@ class MermaidBuilder {
     const [handlerEntries, handlerExits] = this.build(node.handler as unknown as BerylxNode);
     this.connect(bodyExits, handlerEntries);
     return [bodyEntries, [...bodyExits, ...handlerExits]];
+  }
+
+  private buildRetry(node: Retry): [string[], string[]] {
+    const gate = this.node(`retry (x${node.attempts})`);
+    const [bodyEntries, bodyExits] = this.build(node.body);
+    this.connect([gate], bodyEntries);
+    this.connect(bodyExits, [gate], 'on error');
+    return [[gate], bodyExits.length > 0 ? bodyExits : [gate]];
+  }
+
+  private buildThrottle(node: Throttle): [string[], string[]] {
+    const gate = this.node(node.name);
+    const [bodyEntries, bodyExits] = this.build(node.body);
+    this.connect([gate], bodyEntries);
+    return [[gate], bodyExits.length > 0 ? bodyExits : [gate]];
   }
 
   private connect(fromIds: string[], toIds: string[], label: string | null = null): void {

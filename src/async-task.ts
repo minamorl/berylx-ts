@@ -11,6 +11,8 @@ import type { RescueHandlerBlock } from './rescue.js';
 import { Perform } from './perform.js';
 import { ControlSignal } from './control-signal.js';
 import type { TaskReturn } from './task.js';
+import { Retry, type RetryInput } from './retry.js';
+import { Throttle, type RateLimiter, type ThrottleOptions } from './throttle.js';
 
 /**
  * Declare a second parameter to receive Perform for the current handler map.
@@ -91,6 +93,14 @@ export class AsyncTask<S, R> implements BerylxNode<S, R>, NamedNode {
     block?: RescueHandlerBlock<S, H>,
   ): BerylxNode<S, R | H> {
     return Sequence.buildRescue<S, R, H>(this, handler, name, block);
+  }
+
+  retry(options: RetryInput<S>): Retry<S, R> {
+    return new Retry<S, R>(this, options);
+  }
+
+  throttle(limiter: RateLimiter, options?: ThrottleOptions): Throttle<S, R> {
+    return new Throttle<S, R>(this, limiter, options);
   }
 
   compile(): Graph {

@@ -7,6 +7,8 @@ import { Parallel } from './parallel.js';
 import { Rescue, RescueBlock, type RescueHandlerBlock } from './rescue.js';
 import { EffectTree } from './effect-tree/index.js';
 import { Graph } from './graph.js';
+import { Retry, type RetryInput } from './retry.js';
+import { Throttle, type RateLimiter, type ThrottleOptions } from './throttle.js';
 
 /**
  * Steps run in order; each step reads the previous step's output. S is the input
@@ -36,6 +38,14 @@ export class Sequence<S = any, R = S> implements BerylxNode<S, R> {
     block?: RescueHandlerBlock<S, H>,
   ): Rescue<S, R | H> {
     return Sequence.buildRescue<S, R, H>(this, handler, name, block);
+  }
+
+  retry(options: RetryInput<S>): Retry<S, R> {
+    return new Retry<S, R>(this, options);
+  }
+
+  throttle(limiter: RateLimiter, options?: ThrottleOptions): Throttle<S, R> {
+    return new Throttle<S, R>(this, limiter, options);
   }
 
   /**
